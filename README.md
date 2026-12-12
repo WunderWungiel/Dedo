@@ -33,14 +33,17 @@ pip install -r requirements.txt
 cp config.yaml.example config.yaml
 export MONGO_DB=dedomil MONGO_HOST=localhost MONGO_PORT=27017 MONGO_USER=mongo MONGO_PASSWORD=...
 flask --app dedo.app create-indexes
+flask --app dedo.app migrate-catalogue
 flask --app dedo.app run --debug
 ```
 
 `MONGO_DB` is required. `MONGO_HOST` and `MONGO_PORT` default to `localhost` and `27017`. `MONGO_USER` and `MONGO_PASSWORD` are optional, but must be set together. The database connection comes only from these variables, and a leftover `mongodb_uri` in `config.yaml` is rejected at startup.
 
+`migrate-catalogue` reads each file's dedomil link to store its numeric id and turns download counts into integers. Run it once after restoring the dump; like `create-indexes`, it is idempotent.
+
 Run commands from the repo root. For production, use `gunicorn dedo.app:app`, which reads `gunicorn.conf.py` and listens on `127.0.0.1:8000`. Put a reverse proxy in front of it. Change the address with `GUNICORN_BIND` and the worker count with `WEB_CONCURRENCY`.
 
-`create-indexes` is idempotent. Docker runs it for you on every `up`.
+`create-indexes` and `migrate-catalogue` are idempotent. Docker runs them for you on every `up`.
 
 ## Configuration
 

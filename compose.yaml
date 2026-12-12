@@ -32,7 +32,7 @@ services:
     image: dedo
     pull_policy: never
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
-    command: ["flask", "--app", "dedo.app", "create-indexes"]
+    command: ["sh", "-c", "flask --app dedo.app create-indexes && flask --app dedo.app migrate-catalogue"]
     init: true
     environment:
       TZ: ${TZ:-Etc/UTC}

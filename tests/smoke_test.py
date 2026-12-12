@@ -277,6 +277,63 @@ def check_vendors():
     return problems
 
 
+def check_migrate_catalogue():
+    """The catalogue migration gives files ids and makes downloads integers."""
+    from dedo import migrations
+
+    games = db.get_collection('games')
+    first = {
+        '_id': ObjectId(), 'id': OTHER_ID + 400, 'title': 'Migration Game',
+        'downloads': '63867',
+        'resolutions': {'240x320': {'Nokia': [
+            {'type': 'jad', 'filename': 'smoke.jad',
+             'link': 'http://dedomil.net/games/417/download/5520'},
+            {'type': 'jar', 'filename': 'smoke.jar',
+             'link': 'http://dedomil.net/games/417/download-jar/5520'},
+        ]}},
+    }
+    second = {
+        '_id': ObjectId(), 'id': OTHER_ID + 401, 'title': 'Null Downloads Game',
+        'downloads': None,
+        'resolutions': {'240x320': {'Nokia': [
+            {'type': 'jar', 'filename': 'smoke.jar'},
+        ]}},
+    }
+
+    problems = []
+    with ExitStack() as cleanup:
+        cleanup.callback(games.delete_many,
+                         {'_id': {'$in': [first['_id'], second['_id']]}})
+        games.insert_many([first, second])
+
+        counts = migrations.migrate_catalogue(games)
+        stored = {game['id']: game for game in games.find(
+            {'id': {'$in': [first['id'], second['id']]}})}
+
+        if counts['files_with_id'] != 2:
+            problems.append(f"first run assigned {counts['files_with_id']} file ids, expected 2")
+        for game_id, expected in ((first['id'], 63867), (second['id'], 0)):
+            downloads = stored[game_id].get('downloads')
+            if downloads != expected:
+                problems.append(f'game {game_id} downloads {downloads!r}, expected {expected!r}')
+            elif type(downloads) is not int:
+                problems.append(f'game {game_id} downloads is {type(downloads).__name__}, '
+                                f'expected int')
+
+        files = stored[first['id']]['resolutions']['240x320']['Nokia']
+        if [file.get('id') for file in files] != [5520, 5520]:
+            problems.append(f'file ids {[file.get("id") for file in files]}, expected [5520, 5520]')
+        bare = stored[second['id']]['resolutions']['240x320']['Nokia'][0]
+        if 'id' in bare:
+            problems.append(f'a file without a link gained id {bare["id"]!r}')
+
+        again = migrations.migrate_catalogue(games)
+        expected = {'games': 0, 'files_with_id': 0, 'downloads_converted': 0}
+        if again != expected:
+            problems.append(f'second run returned {again!r}, expected {expected!r}')
+    return problems
+
+
 def check_cache():
     problems = []
 
@@ -1004,6 +1061,7 @@ def run_checks():
     run.verify('indexes', check_indexes)
     run.verify('sorted vendors', check_vendors)
     run.verify('ttl cache', check_cache)
+    run.verify('migrate catalogue', check_migrate_catalogue)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0

@@ -34,6 +34,7 @@ app.wsgi_app = ProxyFix(
 app.register_blueprint(api_blueprint)
 app.register_blueprint(store_blueprint)
 app.cli.add_command(cli.create_indexes)
+app.cli.add_command(cli.migrate_catalogue)
 
 
 @app.context_processor

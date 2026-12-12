@@ -312,6 +312,11 @@ def check_migrate_catalogue():
 
         if counts['files_with_id'] != 2:
             problems.append(f"first run assigned {counts['files_with_id']} file ids, expected 2")
+        if counts['games'] < 2:
+            problems.append(f"first run changed {counts['games']} games, expected at least 2")
+        if counts['downloads_converted'] < 2:
+            problems.append(f"first run converted {counts['downloads_converted']} downloads, "
+                            f"expected at least 2")
         for game_id, expected in ((first['id'], 63867), (second['id'], 0)):
             downloads = stored[game_id].get('downloads')
             if downloads != expected:

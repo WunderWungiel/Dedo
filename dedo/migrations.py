@@ -14,7 +14,7 @@ def _downloads_int(value):
         return value, False
     try:
         return int(value), True
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0, True
 
 

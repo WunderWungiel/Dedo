@@ -210,6 +210,9 @@ __marimo__/
 
 # Project-specific
 
+# Scraper cache, safe to delete; a rerun refetches what it needs
+tools/.scrape-cache/
+
 config.yaml
 content/images/banners/*
 !content/images/banners/.gitkeep

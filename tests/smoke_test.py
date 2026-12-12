@@ -701,6 +701,17 @@ def check_category_pages(client):
             problems.append('an unknown category did not 404')
         if client.get('/games/category/1/screen/999x999').status_code != 404:
             problems.append('an unknown category resolution did not 404')
+        # A menu has no paginated form: every page URL is unknown.
+        for path in ('/games/category/1/page/0', '/games/category/1/page/2',
+                     '/games/category/1/page/999'):
+            response = client.get(path)
+            if response.status_code != 404:
+                problems.append(f'{path} returned {response.status_code}, expected 404')
+        # A games-listing category still paginates; past its end it redirects.
+        response = client.get('/games/category/6/page/2')
+        if response.status_code != 302:
+            problems.append(f'category 6 page 2 returned {response.status_code}, '
+                            f'expected 302')
 
         home = client.get('/games').get_data(as_text=True)
         if '/games/category/1' not in home or 'Nokia Games' not in home:

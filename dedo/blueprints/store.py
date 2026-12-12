@@ -470,6 +470,9 @@ def category(cid, page=None):
     if category.get('lists_games'):
         return _category_listing(category, None, page, request.endpoint)
 
+    if page is not None:
+        abort(404)
+
     return render_template("category.html", category=category)
 
 

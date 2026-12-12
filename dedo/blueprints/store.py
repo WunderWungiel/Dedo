@@ -54,6 +54,16 @@ def _category_or_404(cid):
     return category
 
 
+def _named_resolution(resolution):
+    """dedomil's numeric resolution id as a name; None when not all digits."""
+    if resolution is None or not (resolution.isascii() and resolution.isdigit()):
+        return None
+    name = db.resolution_name(int(resolution))
+    if name is None:
+        abort(404)
+    return name
+
+
 def _filter_game_to_category(game, cid, resolution=None):
     """The game with only the files that belong to the category, or None."""
     resolutions = game.get('resolutions') or {}
@@ -137,6 +147,11 @@ def game_resolutions(id):
 @store.route("/games/<int:id>/screen/<resolution>")
 def game_resolution(id, resolution=None):
 
+    named = _named_resolution(resolution)
+    if named is not None:
+        return redirect(url_for('store.game_resolution', id=id,
+                                resolution=named), code=301)
+
     game = _game_or_404(id)
 
     if resolution is not None and resolution not in game['resolutions']:
@@ -150,6 +165,11 @@ def game_resolution(id, resolution=None):
 @store.route("/games/<int:id>/category/<int:cid>")
 @store.route("/games/<int:id>/category/<int:cid>/screen/<resolution>")
 def game_category(id, cid, resolution=None):
+
+    named = _named_resolution(resolution)
+    if named is not None:
+        return redirect(url_for('store.game_category', id=id, cid=cid,
+                                resolution=named), code=301)
 
     _category_or_404(cid)
     game = _game_or_404(id)
@@ -352,6 +372,20 @@ def vendor_games(vendor, page=None):
     page = page if page is not None else 1
     total = db.count_games(conditions={'vendor': vendor})
 
+    # dedomil addresses vendors numerically. A vendor literally named after
+    # the digits (none is today) keeps the direct page.
+    if not total and vendor.isascii() and vendor.isdigit():
+        name = db.vendor_name(int(vendor))
+        if name is None:
+            abort(404)
+        if '/' in name:
+            endpoint, values = 'store.vendor_games_query', {'name': name}
+        else:
+            endpoint, values = 'store.vendor_games', {'vendor': name}
+        if page > 1:
+            values['page'] = page
+        return redirect(url_for(endpoint, **values), code=301)
+
     if not total:
         abort(404)
 
@@ -401,6 +435,13 @@ def games_resolutions():
 @store.route("/games/screen/<resolution>/page/<int(signed=True):page>")
 def resolution_games(resolution, page=None):
 
+    named = _named_resolution(resolution)
+    if named is not None:
+        values = {'resolution': named}
+        if page and page > 1:
+            values['page'] = page
+        return redirect(url_for('store.resolution_games', **values), code=301)
+
     # The database lookup uses dot notation for resolution keys.
     if '.' in resolution:
         abort(404)
@@ -443,6 +484,13 @@ def category_all(cid, page=None):
 @store.route("/games/category/<int:cid>/screen/<resolution>")
 @store.route("/games/category/<int:cid>/screen/<resolution>/page/<int(signed=True):page>")
 def category_resolution(cid, resolution, page=None):
+
+    named = _named_resolution(resolution)
+    if named is not None:
+        values = {'cid': cid, 'resolution': named}
+        if page and page > 1:
+            values['page'] = page
+        return redirect(url_for('store.category_resolution', **values), code=301)
 
     category = _category_or_404(cid)
     if resolution not in (category.get('resolutions') or []):

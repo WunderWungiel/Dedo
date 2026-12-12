@@ -433,6 +433,22 @@ def get_sitemap_games():
 
 
 @ttl_cache(300)
+def resolution_name(resolution_id: int) -> str | None:
+    """The name dedomil's numeric resolution id stands for."""
+    document = get_collection('resolution_ids').find_one(
+        {'id': resolution_id}, {'_id': 0, 'name': 1})
+    return document['name'] if document else None
+
+
+@ttl_cache(300)
+def vendor_name(vendor_id: int) -> str | None:
+    """The name dedomil's numeric vendor id stands for."""
+    document = get_collection('vendor_ids').find_one(
+        {'id': vendor_id}, {'_id': 0, 'name': 1})
+    return document['name'] if document else None
+
+
+@ttl_cache(300)
 def get_resolutions():
     games_collection = get_collection('games')
 

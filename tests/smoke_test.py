@@ -696,6 +696,51 @@ def check_category_pages(client):
     return problems
 
 
+def check_dedomil_urls(client):
+    """dedomil's numeric resolution and vendor ids redirect to the named URLs."""
+    resolution_ids = db.get_collection('resolution_ids')
+    vendor_ids = db.get_collection('vendor_ids')
+
+    cases = [
+        ('/games/screen/11', '/games/screen/240x320'),
+        ('/games/screen/11/page/1', '/games/screen/240x320'),
+        ('/games/screen/11/page/2', '/games/screen/240x320/page/2'),
+        (f'/games/{GAME_ID}/screen/11',
+         f'/games/{GAME_ID}/screen/240x320'),
+        ('/games/category/1/screen/11/page/1',
+         '/games/category/1/screen/240x320'),
+        ('/games/category/1/screen/11/page/2',
+         '/games/category/1/screen/240x320/page/2'),
+        ('/games/vendor/1', '/games/vendor/Smoke%20Vendor'),
+        ('/games/vendor/1/page/1', '/games/vendor/Smoke%20Vendor'),
+        ('/games/vendor/1/page/2', '/games/vendor/Smoke%20Vendor/page/2'),
+    ]
+
+    problems = []
+    with ExitStack() as cleanup:
+        cleanup.callback(resolution_ids.delete_many, {})
+        cleanup.callback(vendor_ids.delete_many, {})
+        cleanup.callback(cache.clear)
+        resolution_ids.insert_one({'id': 11, 'name': '240x320'})
+        vendor_ids.insert_one({'id': 1, 'name': 'Smoke Vendor'})
+        cache.clear()
+
+        for path, expected in cases:
+            response = client.get(path)
+            location = response.headers.get('Location', '')
+            if response.status_code != 301:
+                problems.append(f'{path} returned {response.status_code}, expected 301')
+            elif location != expected:
+                problems.append(f'{path} redirected to {location!r}, '
+                                f'expected {expected!r}')
+
+        for path in ('/games/screen/12345', '/games/vendor/12345'):
+            response = client.get(path)
+            if response.status_code != 404:
+                problems.append(f'{path} returned {response.status_code}, expected 404')
+    return problems
+
+
 def check_jad_rewrite_variants():
     """Every JAD shape keeps its encoding and names Dedo's jar URL."""
     from dedo import downloads
@@ -1686,6 +1731,7 @@ def run_checks():
         run.check(client, 'GET', '/games/latest', 200,
                   contains=[OTHER_TITLE, '03.02.2021'], lacks='2021-02-03 00:00:00')
         run.verify('category pages', lambda: check_category_pages(client))
+        run.verify('dedomil numeric URLs', lambda: check_dedomil_urls(client))
 
         run.check(client, 'GET', '/games/vendors', 200)
         run.verify('vendor ranking', lambda: check_vendor_ranking(client))

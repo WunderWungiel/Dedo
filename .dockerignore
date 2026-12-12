@@ -2,5 +2,6 @@
 !requirements.txt
 !gunicorn.conf.py
 !dedo/
+!db/dedomil/
 **/__pycache__
 **/*.py[cod]

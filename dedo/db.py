@@ -363,6 +363,40 @@ def get_vendors():
     vendors = client[MONGO_DB].games.distinct("vendor")
     return sorted(vendor for vendor in vendors if vendor)
 
+
+@ttl_cache(300)
+def get_categories() -> list[dict]:
+    """The platform categories, in id order."""
+    return get_collection('categories').find({}, {'_id': 0}).sort('id', 1).to_list()
+
+
+def get_category(category_id: int) -> dict | None:
+    return get_collection('categories').find_one({'id': category_id}, {'_id': 0})
+
+
+def _category_conditions(category_id: int, resolution: str | None = None) -> dict:
+    conditions = {'categories': category_id}
+    if resolution:
+        conditions['category_resolutions'] = f'{category_id}:{resolution}'
+    return conditions
+
+
+def count_category_games(category_id: int, resolution: str | None = None) -> int:
+    return get_collection('games').count_documents(
+        _category_conditions(category_id, resolution))
+
+
+def get_category_games(category_id: int, page: int,
+                       resolution: str | None = None) -> list[dict]:
+    """One page of a category's games, newest first."""
+    per_page = config['per_page']
+    skip = (page - 1) * per_page
+    return get_collection('games').find(
+        _category_conditions(category_id, resolution),
+        {'_id': 0, 'resolutions': 0},
+    ).sort([('date', -1), ('id', -1)]).skip(skip).limit(per_page).to_list()
+
+
 @ttl_cache(300)
 def get_vendor_totals():
     """Vendors by their games' total downloads, largest first."""

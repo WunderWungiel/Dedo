@@ -59,6 +59,10 @@ def canonical_for_request():
     if endpoint == 'store.vendor_games_query' and '/' not in values.get('name', '/'):
         endpoint = 'store.vendor_games'
         values['vendor'] = values.pop('name')
+    # A brand-filtered game page is a view of the unfiltered game page.
+    if endpoint == 'store.game_category':
+        endpoint = 'store.game_resolution'
+        values.pop('cid', None)
     return canonical_url_for(endpoint, **values)
 
 

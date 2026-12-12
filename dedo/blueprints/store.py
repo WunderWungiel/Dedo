@@ -14,6 +14,18 @@ store = Blueprint('store', __name__)
 SEARCH_MIN_LENGTH = 3
 SEARCH_MAX_LENGTH = 25
 
+# dedomil's home-menu order, which its numeric ids do not follow.
+CATEGORY_ORDER = ('Nokia', 'SonyEricsson', 'LG', 'Motorola', 'Samsung',
+                  'BlackBerry', 'Alcatel', 'Amoi', 'ZTE', 'Panasonic',
+                  'N-Gage', 'Win Mobile')
+
+
+def _category_sort_key(category):
+    name = category.get('name')
+    position = (CATEGORY_ORDER.index(name)
+                if name in CATEGORY_ORDER else len(CATEGORY_ORDER))
+    return (position, category['id'])
+
 
 def _clean_search(query):
     """Strip and cap a query, or None when it is shorter than the minimum."""
@@ -35,6 +47,69 @@ def _game_or_404(id):
     return game
 
 
+def _category_or_404(cid):
+    category = db.get_category(cid)
+    if category is None:
+        abort(404)
+    return category
+
+
+def _filter_game_to_category(game, cid, resolution=None):
+    """The game with only the files that belong to the category, or None."""
+    resolutions = game.get('resolutions') or {}
+    if resolution is not None and resolution not in resolutions:
+        return None
+
+    names = [resolution] if resolution is not None else list(resolutions)
+    filtered = {}
+    for name in names:
+        models = resolutions.get(name) or {}
+        kept_models = {}
+        for model, files in models.items():
+            if not isinstance(files, list):
+                continue
+            kept = [file for file in files
+                    if isinstance(file, dict)
+                    and cid in (file.get('categories') or [])]
+            if kept:
+                kept_models[model] = kept
+        if kept_models:
+            filtered[name] = kept_models
+
+    if not filtered:
+        return None
+    return {**game, 'resolutions': filtered}
+
+
+def _category_listing(category, resolution, page, endpoint):
+    """One page of a category's games, filtered to a resolution when given."""
+    cid = category['id']
+    page = page if page is not None else 1
+    total = db.count_category_games(cid, resolution)
+    args = {'cid': cid}
+    if resolution is not None:
+        args['resolution'] = resolution
+
+    results, pages, redirect_response = helpers.paginate(
+        page, total, lambda number: db.get_category_games(cid, number, resolution),
+        endpoint, config['per_page'], args)
+    if redirect_response:
+        return redirect_response
+
+    title = f"{category['name']} Games"
+    if resolution is not None:
+        title += f" - {resolution}"
+    description = f"Free mobile games for {category['name']}"
+    if resolution is not None:
+        description += f" {resolution}"
+    description += "."
+
+    return render_template("list.html", endpoint=endpoint, results=results,
+                           text=title, title=title, description=description,
+                           pages=pages, url_args=args, category_id=cid,
+                           resolution=resolution)
+
+
 @store.route("/")
 def root():
     return redirect(url_for('store.games'), code=301)
@@ -44,8 +119,10 @@ def root():
 def games():
 
     random_game = db.get_random_game(banner=True)
+    categories = sorted(db.get_categories(), key=_category_sort_key)
 
-    return render_template("index.html", random_game=random_game)
+    return render_template("index.html", random_game=random_game,
+                           categories=categories)
 
 
 @store.route("/games/<int:id>/screens")
@@ -63,6 +140,21 @@ def game_resolution(id, resolution=None):
     game = _game_or_404(id)
 
     if resolution is not None and resolution not in game['resolutions']:
+        abort(404)
+
+    helpers.attach_file_sizes(game, resolution=resolution)
+
+    return render_template("game.html", game=game, resolution=resolution)
+
+
+@store.route("/games/<int:id>/category/<int:cid>")
+@store.route("/games/<int:id>/category/<int:cid>/screen/<resolution>")
+def game_category(id, cid, resolution=None):
+
+    _category_or_404(cid)
+    game = _game_or_404(id)
+    game = _filter_game_to_category(game, cid, resolution)
+    if game is None:
         abort(404)
 
     helpers.attach_file_sizes(game, resolution=resolution)
@@ -328,6 +420,36 @@ def resolution_games(resolution, page=None):
     return render_template("list.html", endpoint=request.endpoint, results=results, text=f"{resolution} games", description=f"Free mobile games for {resolution} screens.", url_args={'resolution': resolution}, pages=pages)
 
 
+@store.route("/games/category/<int:cid>")
+@store.route("/games/category/<int:cid>/page/<int(signed=True):page>")
+def category(cid, page=None):
+
+    category = _category_or_404(cid)
+
+    if category.get('lists_games'):
+        return _category_listing(category, None, page, request.endpoint)
+
+    return render_template("category.html", category=category)
+
+
+@store.route("/games/category/<int:cid>/all")
+@store.route("/games/category/<int:cid>/all/page/<int(signed=True):page>")
+def category_all(cid, page=None):
+
+    category = _category_or_404(cid)
+    return _category_listing(category, None, page, request.endpoint)
+
+
+@store.route("/games/category/<int:cid>/screen/<resolution>")
+@store.route("/games/category/<int:cid>/screen/<resolution>/page/<int(signed=True):page>")
+def category_resolution(cid, resolution, page=None):
+
+    category = _category_or_404(cid)
+    if resolution not in (category.get('resolutions') or []):
+        abort(404)
+    return _category_listing(category, resolution, page, request.endpoint)
+
+
 @store.route("/games/browse")
 @store.route("/games/browse/page/<int(signed=True):page>")
 def browse_games(page=None):
@@ -367,6 +489,14 @@ def _sitemap_entries():
     for resolution in db.get_resolutions():
         if '.' not in resolution and '/' not in resolution:
             entries.append((url('store.resolution_games', resolution=resolution), None))
+
+    for category in db.get_categories():
+        cid = category['id']
+        entries.append((url('store.category', cid=cid), None))
+        entries.append((url('store.category_all', cid=cid), None))
+        for resolution in category.get('resolutions') or []:
+            entries.append((url('store.category_resolution', cid=cid,
+                                resolution=resolution), None))
 
     for game in db.get_sitemap_games():
         lastmod = game['date']

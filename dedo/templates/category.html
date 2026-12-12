@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+
+{% set meta_description = 'Free ' ~ category['name'] ~ ' mobile games by screen resolution.' %}
+
+{% block title %}{{ category['name'] }} Games • Dedomil{% endblock %}
+
+{% block content %}
+        {% if category['note'] %}
+        <div class="OPIS">{{ category['note'] }}</div>
+        {% endif %}
+
+        {% for resolution in category['resolutions'] %}
+        <div class="GMENU">
+            <img src="{{ url_for('static', filename='images/arrow-black.gif') }}" alt="." class="icon_img" /> <a href="{{ url_for('store.category_resolution', cid=category['id'], resolution=resolution) }}" class="bluelink">{{ resolution }}</a>
+        </div>
+        {% endfor %}
+        <div class="GMENU">
+            <img src="{{ url_for('static', filename='images/arrow-black.gif') }}" alt="." class="icon_img" /> <a href="{{ url_for('store.category_all', cid=category['id']) }}" class="bluelink">All resolutions</a>
+        </div>
+{% endblock %}

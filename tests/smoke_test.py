@@ -17,6 +17,7 @@ repo root's config.yaml.
 Exit status is 0 when every check passes and 1 otherwise.
 """
 
+import copy
 import json
 import os
 import subprocess
@@ -605,6 +606,93 @@ def check_import_dedomil():
                 problems.append('a second import changed the stored documents')
             if again.get('games') != 0:
                 problems.append(f"a second import changed {again.get('games')} games, expected 0")
+    return problems
+
+
+def check_category_pages(client):
+    """Category menus, filtered listings and brand-filtered game pages."""
+    games = db.get_collection('games')
+    categories = db.get_collection('categories')
+    saved = games.find_one({'id': GAME_ID}, {'_id': 0})
+    if saved is None:
+        return [f'fixture game {GAME_ID} is missing']
+
+    category_docs = [
+        {'id': 1, 'name': 'Nokia', 'note': 'Nokia note',
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 6, 'name': 'N-Gage', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': True},
+    ]
+    tagged = copy.deepcopy(saved)
+    for file in tagged['resolutions']['240x320']['Nokia']:
+        file['categories'] = [1, 6]
+    # A model at the same resolution that carries no category must stay hidden.
+    tagged['resolutions']['240x320']['Untagged Brand'] = [
+        {'type': 'jar', 'filename': 'smoke.jar'}]
+    tagged['categories'] = [1, 6]
+    tagged['category_resolutions'] = ['1:240x320', '6:240x320']
+
+    canonical_base = (config.get('canonical_url') or 'http://localhost').rstrip('/')
+    filtered_link = f'/games/{GAME_ID}/category/1/screen/240x320'
+    problems = []
+
+    with ExitStack() as cleanup:
+        cleanup.callback(categories.delete_many, {})
+        cleanup.callback(games.replace_one, {'id': GAME_ID}, saved)
+        cleanup.callback(cache.clear)
+        categories.insert_many(copy.deepcopy(category_docs))
+        games.replace_one({'id': GAME_ID}, tagged)
+        cache.clear()
+
+        response = client.get('/games/category/1')
+        body = response.get_data(as_text=True)
+        if response.status_code != 200:
+            problems.append(f'category menu returned {response.status_code}, expected 200')
+        if '240x320' not in body:
+            problems.append('category menu does not list its resolution')
+        if 'Nokia note' not in body:
+            problems.append('category menu does not show the note')
+
+        listing = client.get('/games/category/1/screen/240x320')
+        listing_body = listing.get_data(as_text=True)
+        if listing.status_code != 200:
+            problems.append(f'category resolution page returned {listing.status_code}')
+        elif filtered_link not in listing_body:
+            problems.append(f'category resolution page does not link {filtered_link}')
+        elif GAME_TITLE not in listing_body:
+            problems.append('category resolution page does not list the tagged game')
+
+        response = client.get(filtered_link)
+        body = response.get_data(as_text=True)
+        if response.status_code != 200:
+            problems.append(f'filtered game page returned {response.status_code}, expected 200')
+        elif 'Nokia' not in body:
+            problems.append("filtered game page does not show the category's model")
+        elif 'Untagged Brand' in body:
+            problems.append('filtered game page shows a model without the category')
+        canonical = (f'<link rel="canonical" href="{canonical_base}'
+                     f'/games/{GAME_ID}/screen/240x320" />')
+        if canonical not in body:
+            problems.append('filtered game page canonical is not the unfiltered game page')
+
+        response = client.get('/games/category/6')
+        if response.status_code != 200:
+            problems.append(f'games-listing category returned {response.status_code}')
+        elif GAME_TITLE not in response.get_data(as_text=True):
+            problems.append('games-listing category does not list the tagged game')
+
+        if client.get('/games/category/99').status_code != 404:
+            problems.append('an unknown category did not 404')
+        if client.get('/games/category/1/screen/999x999').status_code != 404:
+            problems.append('an unknown category resolution did not 404')
+
+        home = client.get('/games').get_data(as_text=True)
+        if '/games/category/1' not in home or 'Nokia Games' not in home:
+            problems.append('the home page does not link Nokia Games')
+
+        sitemap = client.get('/sitemap/1.xml').get_data(as_text=True)
+        if f'/games/category/1/screen/240x320</loc>' not in sitemap:
+            problems.append('the sitemap lacks the category resolution page')
     return problems
 
 
@@ -1597,6 +1685,7 @@ def run_checks():
         run.verify('empty top month', lambda: check_top_month_empty(client))
         run.check(client, 'GET', '/games/latest', 200,
                   contains=[OTHER_TITLE, '03.02.2021'], lacks='2021-02-03 00:00:00')
+        run.verify('category pages', lambda: check_category_pages(client))
 
         run.check(client, 'GET', '/games/vendors', 200)
         run.verify('vendor ranking', lambda: check_vendor_ranking(client))

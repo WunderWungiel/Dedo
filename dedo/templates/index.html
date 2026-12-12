@@ -26,6 +26,11 @@
         <div class="GMENU">
             <img src="{{ url_for('static', filename='images/arrow-black.gif') }}" alt="." class="icon_img" /><a href="{{ url_for('store.games_resolutions') }}" class="bluelink">Resolutions</a>
         </div>
+        {% for category in categories %}
+        <div class="GMENU">
+            <img src="{{ url_for('static', filename='images/arrow-black.gif') }}" alt="." class="icon_img" /><a href="{{ url_for('store.category', cid=category['id']) }}" class="bluelink">{{ category['name'] }} Games</a>
+        </div>
+        {% endfor %}
         <div class="GMENU">
             <img src="{{ url_for('static', filename='images/arrow-black.gif') }}" alt="." class="icon_img" /><a href="{{ url_for('store.browse_games') }}" class="bluelink">All games</a>
         </div>

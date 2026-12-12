@@ -19,7 +19,9 @@
         {% endif %}
 
         {% for result in results %}
-        {{ game_row(result, result[count_field] if count_field is defined else None) }}
+        {{ game_row(result, result[count_field] if count_field is defined else None,
+                    category_id=category_id|default(none),
+                    resolution=resolution|default(none)) }}
         {% endfor %}
 
         {% include 'includes/pagination.html' %}

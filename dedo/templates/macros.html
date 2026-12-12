@@ -1,6 +1,15 @@
-{% macro game_row(result, count=None) %}
+{% macro game_row(result, count=None, category_id=None, resolution=None) %}
+        {% if category_id is not none %}
+        {% if resolution %}
+        {% set link = url_for('store.game_category', id=result['id'], cid=category_id, resolution=resolution) %}
+        {% else %}
+        {% set link = url_for('store.game_category', id=result['id'], cid=category_id) %}
+        {% endif %}
+        {% else %}
+        {% set link = url_for('store.game_resolutions', id=result['id']) %}
+        {% endif %}
         <div class="GMENU">
-            <img src="{{ url_for('static', filename='images/bullet.png') }}" alt="." class="icon_img" /> <a href="{{ url_for('store.game_resolutions', id=result['id']) }}" class="bluelink">{{ result['title'] }}</a>
+            <img src="{{ url_for('static', filename='images/bullet.png') }}" alt="." class="icon_img" /> <a href="{{ link }}" class="bluelink">{{ result['title'] }}</a>
             {% if count is not none %}<span class="DATE">{{ count | spaced_int }}x</span>{% else %}<span class="DATE">{{ result['date'] | date_dmy }}</span>{% endif %}
         </div>
 {% endmacro %}

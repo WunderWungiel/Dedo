@@ -42,14 +42,18 @@
         <div class="LOAD">
             <img src="{{ url_for('static', filename='images/arrow-black.gif') }}" alt="." class="icon_img" />
                 {% for file in files %}
-                {% if file.get('filename') %}
+                {% if file.get('available') and file.get('id') %}
+                <a href="{{ url_for('store.download_jar' if file['type'] == 'jar' else 'store.download', id=game['id'], file_id=file['id']) }}" class="bluelink">
+                {% elif file.get('available') and file.get('filename') %}
                 <a href="{{ url_for('content', filename='files/' ~ file['filename']) }}" class="bluelink">
                 {% else %}
-                <a href="#" class="bluelink">
+                unavailable
                 {% endif %}
+                {% if file.get('available') %}
                 {{ file['type'].upper() if file['type'] in ['jar', 'jad'] else file['type']|lower }}
                 </a>
                 {{ file['size'] }}
+                {% endif %}
                 {% if files|length > 1 and not loop.last %} | {% endif %}
                 {% endfor %}
         </div>

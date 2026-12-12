@@ -1,10 +1,13 @@
+import io
 import math
+import os
 from xml.etree import ElementTree as ET
 
-from flask import Blueprint, Response, abort, redirect, render_template, request, url_for
+from flask import (Blueprint, Response, abort, redirect, render_template, request,
+                   send_file, send_from_directory, url_for)
 
-from .. import db, helpers
-from ..config import config
+from .. import db, downloads, helpers
+from ..config import CONTENT_DIR, config
 
 store = Blueprint('store', __name__)
 
@@ -49,6 +52,51 @@ def game_resolution(id, resolution=None):
     helpers.attach_file_sizes(game, resolution=resolution)
 
     return render_template("game.html", game=game, resolution=resolution)
+
+
+def _download_response(id, file_id, jar):
+    found = db.get_file(id, file_id, jar)
+    if found is None:
+        abort(404)
+
+    _, file = found
+    filename = file.get('filename')
+    path = helpers.get_content_path(filename) if filename else None
+    if not path or not os.path.isfile(path):
+        abort(404)
+
+    if request.method != 'HEAD':
+        client = downloads.client_key(
+            request.remote_addr or '', request.user_agent.string or '',
+            downloads.SECRET)
+        db.record_download(id, file_id, client)
+
+    mimetype = downloads.DOWNLOAD_TYPES.get(os.path.splitext(filename)[1].lower())
+
+    if file.get('type') == 'jad':
+        jar_file = db.get_file(id, file_id, jar=True)
+        jar_size = (helpers.file_size(jar_file[1].get('filename'))
+                    if jar_file else None)
+        jar_url = helpers.canonical_url_for(
+            'store.download_jar', id=id, file_id=file_id)
+        with open(path, 'rb') as source:
+            data = downloads.rewrite_jad(source.read(), jar_url, jar_size or None)
+        return send_file(io.BytesIO(data), mimetype=mimetype,
+                         as_attachment=True, download_name=filename)
+
+    return send_from_directory(os.path.join(CONTENT_DIR, 'files'), filename,
+                               mimetype=mimetype, as_attachment=True,
+                               download_name=filename)
+
+
+@store.route("/games/<int:id>/download/<int:file_id>")
+def download(id, file_id):
+    return _download_response(id, file_id, jar=False)
+
+
+@store.route("/games/<int:id>/download-jar/<int:file_id>")
+def download_jar(id, file_id):
+    return _download_response(id, file_id, jar=True)
 
 
 @store.route("/games/search", methods=['GET', 'POST'])

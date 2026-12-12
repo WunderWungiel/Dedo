@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pymongo
 from pymongo.errors import DuplicateKeyError
@@ -44,8 +44,16 @@ def ping():
 
 def create_indexes():
     games_collection = get_collection('games')
+    events = get_collection('download_events')
+    event_indexes = [
+        events.create_index([("client", 1), ("file_id", 1), ("at", -1)],
+                            name="download_client_file_at"),
+        events.create_index([("at", 1)], name="download_events_ttl",
+                            expireAfterSeconds=35 * 86400),
+        events.create_index([("at", -1), ("game_id", 1)], name="download_at_game"),
+    ]
     try:
-        return [
+        game_indexes = [
             games_collection.create_index([("id", 1)], unique=True, name="id_unique"),
             games_collection.create_index([("vendor", 1)], name="vendor"),
             games_collection.create_index([("downloads", -1)], name="downloads_desc"),
@@ -61,6 +69,7 @@ def create_indexes():
         raise RuntimeError(
             f"Cannot create the unique id index; duplicate game ids: {ids}"
         ) from error
+    return game_indexes + event_indexes
 
 
 def count_games(conditions=None, resolution=None, limit=None):
@@ -192,6 +201,43 @@ def get_game(id):
         return None
     result['date'] = result['date'].strftime('%d.%m.%Y')
     return result
+
+
+def get_file(game_id: int, file_id: int, jar: bool):
+    """The game and the file with this dedomil id: its jar, or its other form."""
+    game = get_collection('games').find_one({'id': game_id}, {'_id': 0})
+    if not game:
+        return None
+
+    for models in (game.get('resolutions') or {}).values():
+        if not isinstance(models, dict):
+            continue
+        for files in models.values():
+            if not isinstance(files, list):
+                continue
+            for file in files:
+                if not isinstance(file, dict) or file.get('id') != file_id:
+                    continue
+                if (file.get('type') == 'jar') == jar:
+                    return game, file
+    return None
+
+
+def record_download(game_id: int, file_id: int, client: str,
+                    window_minutes: int = 10) -> bool:
+    """Count one download per client and file, ignoring repeats in the window."""
+    events = get_collection('download_events')
+    now = datetime.utcnow()
+    since = now - timedelta(minutes=window_minutes)
+
+    if events.find_one({'client': client, 'file_id': file_id,
+                        'at': {'$gte': since}}, {'_id': 1}):
+        return False
+
+    events.insert_one({'game_id': game_id, 'file_id': file_id,
+                       'client': client, 'at': now})
+    get_collection('games').update_one({'id': game_id}, {'$inc': {'downloads': 1}})
+    return True
 
 # Derived from the games collection, which can gain rows between restarts:
 # a short TTL instead of Wunderland's cache-until-restart. See spec D6.

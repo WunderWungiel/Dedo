@@ -38,12 +38,13 @@ from dedo.blueprints import store as store_module
 from dedo.config import CONTENT_DIR, config
 
 # Every collection the fixtures or the requests write to.
-COLLECTIONS = ['games']
+COLLECTIONS = ['games', 'download_events']
 
 GAME_ID = 900000001
 OTHER_ID = 900000002
 MISSING_ID = 900000000
 SLASH_ID = 900000200
+UNAVAILABLE_ID = 900000500
 GAME_TITLE = "Smoke Game"
 OTHER_TITLE = "Other Game"
 MISSING_TITLE = "Missing Images Game"
@@ -77,8 +78,8 @@ FIXTURES = [
         "resolutions": {
             "240x320": {
                 "Nokia": [
-                    {"type": "jar", "filename": "smoke.jar"},
-                    {"type": "jad", "filename": "smoke.jad"},
+                    {"type": "jar", "filename": "smoke.jar", "id": 5520},
+                    {"type": "jad", "filename": "smoke.jad", "id": 5520},
                     {"type": "sis", "filename": "smoke.sis"},
                     {"type": "sisx", "filename": "smoke.sisx"},
                 ]
@@ -336,6 +337,163 @@ def check_migrate_catalogue():
         expected = {'games': 0, 'files_with_id': 0, 'downloads_converted': 0}
         if again != expected:
             problems.append(f'second run returned {again!r}, expected {expected!r}')
+    return problems
+
+
+def check_jad_rewrite_variants():
+    """Every JAD shape keeps its encoding and names Dedo's jar URL."""
+    from dedo import downloads
+
+    jar_url = "https://d.example/games/1/download-jar/7"
+    base = (b"MIDlet-Name: X\r\n"
+            b"MIDlet-Jar-URL: http://dedomil.net/a.jar\r\n"
+            b"MIDlet-Jar-Size: 1\r\n")
+    cases = {
+        'crlf': base,
+        'lf': base.replace(b'\r\n', b'\n'),
+        'bom': b'\xef\xbb\xbf' + base,
+        'lowercase': base.replace(b'MIDlet-Jar-URL', b'midlet-jar-url'),
+        'latin-1': b"MIDlet-Vendor: Caf\xe9\r\n" + base,
+        'no jar url': b"MIDlet-Name: X\r\nMIDlet-Jar-Size: 1\r\n",
+    }
+
+    problems = []
+    for label, data in cases.items():
+        text = downloads.rewrite_jad(data, jar_url, 191233).decode('utf-8')
+        if text.count(f'MIDlet-Jar-URL: {jar_url}') != 1:
+            problems.append(f'{label}: expected exactly one rewritten Jar-URL, got {text!r}')
+        if 'MIDlet-Jar-Size: 191233' not in text:
+            problems.append(f'{label}: missing rewritten Jar-Size, got {text!r}')
+        if 'dedomil.net' in text:
+            problems.append(f'{label}: still names dedomil.net')
+        expected_crlf = b'\r\n' in data
+        if ('\r\n' in text) != expected_crlf:
+            problems.append(f'{label}: line ending does not match the input')
+        if label == 'latin-1' and 'Café' not in text:
+            problems.append(f'{label}: Latin-1 text was not re-encoded as UTF-8')
+    return problems
+
+
+def check_download_endpoints(client):
+    """The dedomil download URLs serve the JAD (rewritten) and the JAR."""
+    problems = []
+    games = db.get_collection('games')
+    events = db.get_collection('download_events')
+    original = games.find_one({'id': GAME_ID}, {'downloads': 1})['downloads']
+    jad_url = f'/games/{GAME_ID}/download/5520'
+    jar_url = f'/games/{GAME_ID}/download-jar/5520'
+
+    with ExitStack() as cleanup:
+        cleanup.callback(games.update_one, {'id': GAME_ID}, {'$set': {'downloads': original}})
+        cleanup.callback(events.delete_many, {'game_id': GAME_ID})
+
+        response = client.get(jad_url)
+        if response.status_code != 200:
+            problems.append(f'JAD status {response.status_code}, expected 200')
+        else:
+            content_type = response.headers.get('Content-Type', '')
+            if not content_type.startswith('text/vnd.sun.j2me.app-descriptor'):
+                problems.append(f'JAD Content-Type {content_type!r}')
+            disposition = response.headers.get('Content-Disposition', '')
+            if 'attachment' not in disposition or 'smoke.jad' not in disposition:
+                problems.append(f'JAD Content-Disposition {disposition!r}')
+            base = (config.get('canonical_url') or 'http://localhost').rstrip('/')
+            expected = f'MIDlet-Jar-URL: {base}/games/{GAME_ID}/download-jar/5520'
+            body = response.get_data(as_text=True)
+            if expected not in body:
+                problems.append(f'JAD body lacks {expected!r}')
+
+        response = client.get(jar_url)
+        if response.status_code != 200:
+            problems.append(f'JAR status {response.status_code}, expected 200')
+        elif not response.headers.get('Content-Type', '').startswith('application/java-archive'):
+            problems.append(f'JAR Content-Type {response.headers.get("Content-Type")!r}')
+        elif response.data != FIXTURE_FILES[os.path.join(CONTENT_DIR, 'files', 'smoke.jar')]:
+            problems.append('JAR body is not the fixture bytes')
+
+        response = client.get(f'/games/{OTHER_ID}/download/5520')
+        if response.status_code != 404:
+            problems.append(f'wrong game id status {response.status_code}, expected 404')
+    return problems
+
+
+def check_download_dedupe(client):
+    """A JAD then its JAR is one download; another client counts again; HEAD never does."""
+    problems = []
+    games = db.get_collection('games')
+    events = db.get_collection('download_events')
+    original = games.find_one({'id': GAME_ID}, {'downloads': 1})['downloads']
+    jad_url = f'/games/{GAME_ID}/download/5520'
+    jar_url = f'/games/{GAME_ID}/download-jar/5520'
+    headers = {'User-Agent': 'DedupeTest/1.0'}
+
+    def downloads():
+        return games.find_one({'id': GAME_ID}, {'downloads': 1})['downloads']
+
+    with ExitStack() as cleanup:
+        cleanup.callback(games.update_one, {'id': GAME_ID}, {'$set': {'downloads': original}})
+        cleanup.callback(events.delete_many, {'game_id': GAME_ID})
+        before = downloads()
+
+        client.get(jad_url, headers=headers,
+                   environ_overrides={'REMOTE_ADDR': '198.51.100.10'})
+        client.get(jar_url, headers=headers,
+                   environ_overrides={'REMOTE_ADDR': '198.51.100.10'})
+        if downloads() - before != 1:
+            problems.append(f'JAD then JAR raised downloads by {downloads() - before}, expected 1')
+
+        client.get(jad_url, headers=headers,
+                   environ_overrides={'REMOTE_ADDR': '198.51.100.11'})
+        if downloads() - before != 2:
+            problems.append(f'another client raised downloads by {downloads() - before}, expected 2')
+
+        client.head(jad_url, headers=headers,
+                    environ_overrides={'REMOTE_ADDR': '198.51.100.12'})
+        if downloads() - before != 2:
+            problems.append(f'HEAD changed downloads to {downloads() - before}, expected 2')
+    return problems
+
+
+def check_unavailable_files(client):
+    """Files without a filename or on disk are unavailable and never counted."""
+    problems = []
+    games = db.get_collection('games')
+    events = db.get_collection('download_events')
+    document = {
+        '_id': ObjectId(), 'id': UNAVAILABLE_ID, 'title': 'Unavailable Files Game',
+        'vendor': OTHER_VENDOR, 'downloads': 4, 'date': FIXTURES[0]['date'],
+        'banner': False,
+        'resolutions': {'240x320': {'Nokia': [
+            {'type': 'download', 'id': 777},
+            {'type': 'download', 'id': 778, 'filename': 'absent-on-disk.sis'},
+        ]}},
+        'description': 'Files without data',
+    }
+
+    with ExitStack() as cleanup:
+        cleanup.callback(games.delete_one, {'_id': document['_id']})
+        cleanup.callback(events.delete_many, {'game_id': UNAVAILABLE_ID})
+        games.insert_one(document)
+
+        response = client.get(f'/games/{UNAVAILABLE_ID}')
+        if response.status_code != 200:
+            problems.append(f'game page status {response.status_code}, expected 200')
+        else:
+            body = response.get_data(as_text=True)
+            if body.count('unavailable') != 2:
+                problems.append(f'game page has {body.count("unavailable")} unavailable labels, expected 2')
+            if 'href="#"' in body:
+                problems.append('game page still has an href="#" file link')
+
+        for file_id in (777, 778):
+            response = client.get(f'/games/{UNAVAILABLE_ID}/download/{file_id}')
+            if response.status_code != 404:
+                problems.append(f'file {file_id} download status {response.status_code}, expected 404')
+            elif response.mimetype != 'text/html':
+                problems.append(f'file {file_id} 404 is {response.mimetype!r}, expected HTML')
+
+        if games.find_one({'id': UNAVAILABLE_ID})['downloads'] != 4:
+            problems.append('unavailable downloads changed the game count')
     return problems
 
 
@@ -881,6 +1039,7 @@ def run_checks():
         return problems
 
     run.verify('meta description', check_meta_description)
+    run.verify('JAD rewrite variants', check_jad_rewrite_variants)
 
     with app.test_client() as client:
         run.check(client, 'GET', '/', 301, location='/games')
@@ -935,12 +1094,15 @@ def run_checks():
             f'expected lookups only for smoke.jar, smoke.jad, smoke.sis and smoke.sisx, got {checked_files}'
         ] if checked_files != ['smoke.jar', 'smoke.jad', 'smoke.sis', 'smoke.sisx'] else [])
         run.check(client, 'GET', f'/games/{GAME_ID}/screen/320x240', 200,
-                  contains='href="#" class="bluelink"', lacks='/static/content/files/None')
+                  contains='unavailable', lacks=['href="#" class="bluelink"', '/static/content/files/None'])
         run.check(client, 'GET', f'/games/{OTHER_ID}/screen/240x320', 200,
-                  contains='href="#" class="bluelink"')
+                  contains='unavailable', lacks='href="#" class="bluelink"')
         run.verify('game image links', lambda: check_game_image_links(client))
         run.verify('image filename normalization', check_image_filename_normalization)
         run.verify('description tolerance', lambda: check_description_rendering(client))
+        run.verify('download endpoints', lambda: check_download_endpoints(client))
+        run.verify('download deduplication', lambda: check_download_dedupe(client))
+        run.verify('unavailable files', lambda: check_unavailable_files(client))
 
         run.check(client, 'GET', '/games/search', 200, contains='name="q"')
         run.check(client, 'POST', '/games/search', 302, location='/games/search/Smoke/page/1',
@@ -1025,8 +1187,10 @@ def run_checks():
             run.check(client, 'GET', '/robots.txt', 200,
                       contains=[f'Disallow: {robots_prefix}{api_prefix}/',
                                 f'Disallow: {robots_prefix}/static/content/files/',
+                                f'Disallow: {robots_prefix}/games/*/download/',
+                                f'Disallow: {robots_prefix}/games/*/download-jar/',
                                 f'Sitemap: {canonical_base}/sitemap.xml'],
-                      lacks='Disallow: /games')
+                      lacks=f'Disallow: {robots_prefix}/games\n')
         else:
             run.check(client, 'GET', '/robots.txt', 200, contains='Disallow: /')
         run.check(client, 'GET', '/sitemap.xml', 200, xml=True,

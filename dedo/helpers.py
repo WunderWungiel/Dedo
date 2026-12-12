@@ -138,7 +138,10 @@ def attach_file_sizes(game, resolution=None):
     for models in selected:
         for files in models.values():
             for file in files:
-                file["size"] = humanize.naturalsize(file_size(file.get("filename")))
+                filename = file.get("filename")
+                file["available"] = bool(filename) and os.path.isfile(
+                    get_content_path(filename))
+                file["size"] = humanize.naturalsize(file_size(filename))
     return game
 
 

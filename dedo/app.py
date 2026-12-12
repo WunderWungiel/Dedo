@@ -10,19 +10,12 @@ from .config import CONTENT_DIR, config
 from . import cli, db, helpers
 from .blueprints.api import api as api_blueprint
 from .blueprints.store import store as store_blueprint
+from .downloads import DOWNLOAD_TYPES
 
 atexit.register(db.client.close)
 
 # Endpoints that serve files, where a missing file is a plain 404, not a page.
 FILE_ENDPOINTS = {'static', 'content'}
-# Phones pick the installer by Content-Type. Python knows these types only from
-# the host's /etc/mime.types, which the Alpine image lacks, so set them here.
-DOWNLOAD_TYPES = {
-    '.sis': 'application/vnd.symbian.install',
-    '.sisx': 'x-epoc/x-sisx-app',
-    '.jar': 'application/java-archive',
-    '.jad': 'text/vnd.sun.j2me.app-descriptor',
-}
 
 app = Flask(__name__)
 app.url_map.strict_slashes = False
@@ -121,6 +114,8 @@ def robots():
         "User-agent: *",
         f"Disallow: {prefix}{config['api_prefix'].rstrip('/')}/",
         f"Disallow: {prefix}/static/content/files/",
+        f"Disallow: {prefix}/games/*/download/",
+        f"Disallow: {prefix}/games/*/download-jar/",
         f"Sitemap: {helpers.canonical_url_for('store.sitemap')}",
     ]
     return "\n".join(lines) + "\n", 200, {"Content-Type": "text/plain; charset=utf-8"}

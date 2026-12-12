@@ -19,3 +19,20 @@ def migrate_catalogue():
         f"files given an id: {counts['files_with_id']}, "
         f"downloads converted: {counts['downloads_converted']}"
     )
+
+
+@click.command()
+@click.argument('directory', required=False, default='db/dedomil')
+def import_dedomil(directory):
+    """Load dedomil's scraped categories and numeric ids into MongoDB."""
+    counts = migrations.import_dedomil(db.client[db.MONGO_DB], directory)
+    if not counts['imported']:
+        click.echo(f"No dedomil structure in {directory}; nothing imported.")
+        return
+    click.echo(
+        f"Categories: {counts['categories']}, "
+        f"resolutions: {counts['resolutions']}, "
+        f"vendors: {counts['vendors']}, "
+        f"files tagged: {counts['files']}, "
+        f"games changed: {counts['games']}"
+    )

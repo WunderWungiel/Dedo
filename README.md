@@ -34,6 +34,7 @@ cp config.yaml.example config.yaml
 export MONGO_DB=dedomil MONGO_HOST=localhost MONGO_PORT=27017 MONGO_USER=mongo MONGO_PASSWORD=...
 flask --app dedo.app create-indexes
 flask --app dedo.app migrate-catalogue
+flask --app dedo.app import-dedomil
 flask --app dedo.app run --debug
 ```
 
@@ -41,9 +42,11 @@ flask --app dedo.app run --debug
 
 `migrate-catalogue` reads each file's dedomil link to store its numeric id and turns download counts into integers. Run it once after restoring the dump; like `create-indexes`, it is idempotent.
 
+`import-dedomil` loads the committed scrape under `db/dedomil` (platform categories and numeric resolution and vendor ids) and tags every file and game with its categories. An optional argument names another directory; a missing one is a no-op. It is idempotent too.
+
 Run commands from the repo root. For production, use `gunicorn dedo.app:app`, which reads `gunicorn.conf.py` and listens on `127.0.0.1:8000`. Put a reverse proxy in front of it. Change the address with `GUNICORN_BIND` and the worker count with `WEB_CONCURRENCY`.
 
-`create-indexes` and `migrate-catalogue` are idempotent. Docker runs them for you on every `up`.
+`create-indexes`, `migrate-catalogue` and `import-dedomil` are idempotent. Docker runs them for you on every `up`.
 
 ## Configuration
 

@@ -14,6 +14,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY gunicorn.conf.py .
 COPY dedo/ dedo/
+COPY db/dedomil/ db/dedomil/
 
 USER dedo
 EXPOSE 8000

@@ -82,6 +82,19 @@ def create_indexes():
         searches.create_index([("at", -1)], name="search_at_ttl",
                               expireAfterSeconds=7 * 86400),
     ]
+    resolution_ids = get_collection('resolution_ids')
+    vendor_ids = get_collection('vendor_ids')
+    lookup_indexes = [
+        games_collection.create_index([("categories", 1)], name="categories"),
+        games_collection.create_index([("category_resolutions", 1)],
+                                      name="category_resolutions"),
+        resolution_ids.create_index([("id", 1)], unique=True,
+                                    name="resolution_id_unique"),
+        resolution_ids.create_index([("name", 1)], name="resolution_name"),
+        vendor_ids.create_index([("id", 1)], unique=True,
+                                name="vendor_id_unique"),
+        vendor_ids.create_index([("name", 1)], name="vendor_name"),
+    ]
     try:
         game_indexes = [
             games_collection.create_index([("id", 1)], unique=True, name="id_unique"),
@@ -99,7 +112,7 @@ def create_indexes():
         raise RuntimeError(
             f"Cannot create the unique id index; duplicate game ids: {ids}"
         ) from error
-    return game_indexes + event_indexes + search_indexes
+    return game_indexes + event_indexes + search_indexes + lookup_indexes
 
 
 def count_games(conditions=None, resolution=None, limit=None):

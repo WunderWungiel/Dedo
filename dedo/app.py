@@ -28,6 +28,7 @@ app.register_blueprint(api_blueprint)
 app.register_blueprint(store_blueprint)
 app.cli.add_command(cli.create_indexes)
 app.cli.add_command(cli.migrate_catalogue)
+app.cli.add_command(cli.import_dedomil)
 
 
 @app.context_processor

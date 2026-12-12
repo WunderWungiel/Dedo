@@ -17,6 +17,7 @@ repo root's config.yaml.
 Exit status is 0 when every check passes and 1 otherwise.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -38,7 +39,8 @@ from dedo.blueprints import store as store_module
 from dedo.config import CONTENT_DIR, config
 
 # Every collection the fixtures or the requests write to.
-COLLECTIONS = ['games', 'download_events', 'searches']
+COLLECTIONS = ['games', 'download_events', 'searches',
+               'categories', 'resolution_ids', 'vendor_ids']
 
 GAME_ID = 900000001
 OTHER_ID = 900000002
@@ -257,6 +259,8 @@ def seed(cleanup):
     searches = db.get_collection('searches')
     documents = [dict(fixture, _id=ObjectId()) for fixture in FIXTURES]
     # Register before writing so a partial insert can be cleaned up too.
+    for name in ('categories', 'resolution_ids', 'vendor_ids'):
+        cleanup.callback(db.get_collection(name).delete_many, {})
     cleanup.callback(searches.delete_many, {})
     cleanup.callback(games.delete_many, {'_id': {'$in': [document['_id'] for document in documents]}})
     games.insert_many(documents)
@@ -264,10 +268,16 @@ def seed(cleanup):
 
 def check_indexes():
     names = {index['name'] for index in db.get_collection('games').list_indexes()}
-    expected = {'_id_', 'id_unique', 'vendor', 'downloads_desc', 'banner'}
+    expected = {'_id_', 'id_unique', 'vendor', 'downloads_desc', 'banner',
+                'categories', 'category_resolutions'}
     missing = sorted(expected - names)
     search_names = {index['name'] for index in db.get_collection('searches').list_indexes()}
     missing += ['searches.' + name for name in {'_id_', 'search_at_ttl'} - search_names]
+    for name, wanted in (
+            ('resolution_ids', {'_id_', 'resolution_id_unique', 'resolution_name'}),
+            ('vendor_ids', {'_id_', 'vendor_id_unique', 'vendor_name'})):
+        found = {index['name'] for index in db.get_collection(name).list_indexes()}
+        missing += [f'{name}.{index}' for index in sorted(wanted - found)]
     return [f"missing indexes: {', '.join(missing)}"] if missing else []
 
 
@@ -518,6 +528,83 @@ def check_migrate_catalogue():
         expected = {'games': 0, 'files_with_id': 0, 'downloads_converted': 0}
         if again != expected:
             problems.append(f'second run returned {again!r}, expected {expected!r}')
+    return problems
+
+
+def check_import_dedomil():
+    """The import tags files and games and fills the numeric id lookups."""
+    from dedo import migrations
+
+    site = {
+        'scraped_at': '2026-12-12',
+        'resolutions': {'11': '240x320', '12': '320x240'},
+        'vendors': {'1': 'Smoke Vendor'},
+        'categories': [
+            {'id': 1, 'name': 'Nokia', 'note': 'Nokia note',
+             'resolutions': ['240x320'], 'lists_games': False},
+            {'id': 2, 'name': 'SonyEricsson', 'note': None,
+             'resolutions': ['240x320'], 'lists_games': False},
+        ],
+    }
+    file_categories = {'5520': [1, 2]}
+
+    games = db.get_collection('games')
+    categories = db.get_collection('categories')
+    resolution_ids = db.get_collection('resolution_ids')
+    vendor_ids = db.get_collection('vendor_ids')
+    saved = list(games.find({}))
+
+    def snapshot():
+        return {
+            'categories': list(categories.find({}).sort('id', 1)),
+            'resolution_ids': list(resolution_ids.find({}).sort('id', 1)),
+            'vendor_ids': list(vendor_ids.find({}).sort('id', 1)),
+            'games': list(games.find({}).sort('id', 1)),
+        }
+
+    problems = []
+    with tempfile.TemporaryDirectory() as directory:
+        Path(directory, 'site.json').write_text(json.dumps(site))
+        Path(directory, 'file_categories.json').write_text(json.dumps(file_categories))
+        with ExitStack() as cleanup:
+            cleanup.callback(categories.delete_many, {})
+            cleanup.callback(resolution_ids.delete_many, {})
+            cleanup.callback(vendor_ids.delete_many, {})
+            for document in saved:
+                cleanup.callback(games.replace_one, {'_id': document['_id']},
+                                 document, upsert=True)
+
+            counts = migrations.import_dedomil(db.client[db.MONGO_DB], directory)
+            if counts.get('categories') != 2:
+                problems.append(f"import reported {counts.get('categories')!r} categories, "
+                                f"expected 2")
+            missing = migrations.import_dedomil(
+                db.client[db.MONGO_DB], str(Path(directory) / 'absent'))
+            if missing.get('imported', True):
+                problems.append('a missing directory was not a no-op')
+
+            game = games.find_one({'id': GAME_ID})
+            if game.get('categories') != [1, 2]:
+                problems.append(f"game categories {game.get('categories')!r}, expected [1, 2]")
+            if '1:240x320' not in (game.get('category_resolutions') or []):
+                problems.append('game category_resolutions lacks 1:240x320')
+            files = game['resolutions']['240x320']['Nokia']
+            if files[0].get('categories') != [1, 2]:
+                problems.append(f'file categories {files[0].get("categories")!r}, '
+                                f'expected [1, 2]')
+            if categories.count_documents({}) != 2:
+                problems.append(f'{categories.count_documents({})} categories stored, expected 2')
+            if not resolution_ids.find_one({'id': 11, 'name': '240x320'}):
+                problems.append('resolution id 11 was not stored as 240x320')
+            if not vendor_ids.find_one({'id': 1, 'name': 'Smoke Vendor'}):
+                problems.append('vendor id 1 was not stored as Smoke Vendor')
+
+            first = snapshot()
+            again = migrations.import_dedomil(db.client[db.MONGO_DB], directory)
+            if snapshot() != first:
+                problems.append('a second import changed the stored documents')
+            if again.get('games') != 0:
+                problems.append(f"a second import changed {again.get('games')} games, expected 0")
     return problems
 
 
@@ -1601,6 +1688,7 @@ def run_checks():
     run.verify('sorted vendors', check_vendors)
     run.verify('ttl cache', check_cache)
     run.verify('migrate catalogue', check_migrate_catalogue)
+    run.verify('import dedomil', check_import_dedomil)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0

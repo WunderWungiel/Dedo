@@ -375,17 +375,26 @@ def check_newest_first(client):
 
 
 def check_search_history(client):
-    """Successful searches are remembered newest first; failures are not."""
+    """Typed searches that found games are remembered newest first.
+
+    Failed searches are not, and neither are visits to a results link: crawlers
+    follow the public "Last found" links, which must not feed themselves.
+    """
     searches = db.get_collection('searches')
     searches.delete_many({})
-    client.get('/games/search/Smoke')
-    client.get('/games/search/Other')
-    client.get('/games/search/NoSuchGame')
+    client.post('/games/search', data={'q': 'Smoke'})
+    client.post('/games/search', data={'q': 'Other'})
+    client.post('/games/search', data={'q': 'NoSuchGame'})
+    followed = client.get('/games/search/Smoke')
     form = client.get('/games/search')
     body = form.get_data(as_text=True)
     stored = [document['query'] for document in searches.find()]
 
     problems = []
+    if followed.status_code != 200:
+        problems.append(f'results link returned {followed.status_code}, expected 200')
+    if 'rel="nofollow">Smoke</a>' not in body:
+        problems.append('the "Last found" links are not rel="nofollow"')
     if form.status_code != 200:
         return [f'search form returned {form.status_code}, expected 200']
     if 'Last found:' not in body:
@@ -419,9 +428,9 @@ def check_search_history_safety(client):
         games.insert_one(fixture)
         searches.delete_many({})
 
-        found = client.get('/games/search/' + quote('<b>a.*'))
-        if found.status_code != 200:
-            problems.append(f'literal search returned {found.status_code}, expected 200')
+        found = client.post('/games/search', data={'q': '<b>a.*'})
+        if found.status_code != 302:
+            problems.append(f'literal search returned {found.status_code}, expected 302')
 
         refused = client.post('/games/search', data={'q': 'ab'})
         if refused.status_code != 302:
@@ -626,6 +635,42 @@ def check_download_dedupe(client):
     return problems
 
 
+def check_download_salt():
+    """Every worker process gets the same salt, so JAD and JAR share a client key."""
+    problems = []
+    settings = db.get_collection('settings')
+    saved = settings.find_one({'_id': 'download_salt'})
+    with ExitStack() as cleanup:
+        cleanup.callback(db.get_download_salt.cache_clear)
+        if saved:
+            cleanup.callback(settings.replace_one, {'_id': 'download_salt'}, saved,
+                             upsert=True)
+        settings.delete_many({'_id': 'download_salt'})
+
+        with patch.dict(os.environ):
+            os.environ.pop('DEDO_DOWNLOAD_SALT', None)
+            db.get_download_salt.cache_clear()
+            first = db.get_download_salt()
+            # A fresh cache stands in for another worker process.
+            db.get_download_salt.cache_clear()
+            second = db.get_download_salt()
+            stored = settings.find_one({'_id': 'download_salt'})
+
+            os.environ['DEDO_DOWNLOAD_SALT'] = 'operator-salt'
+            db.get_download_salt.cache_clear()
+            from_env = db.get_download_salt()
+
+    if len(first) < 32:
+        problems.append(f'generated salt {first!r} is too short')
+    if second != first:
+        problems.append('a second process got a different salt')
+    if not stored or stored.get('value') != first:
+        problems.append(f'the stored salt is {stored!r}, expected {first!r}')
+    if from_env != 'operator-salt':
+        problems.append(f'DEDO_DOWNLOAD_SALT was ignored: got {from_env!r}')
+    return problems
+
+
 def check_unavailable_files(client):
     """Files without a filename or on disk are unavailable and never counted."""
     problems = []
@@ -779,6 +824,7 @@ def check_top_50_limit(client):
 
 MONTH_A_ID = OTHER_ID + 500
 MONTH_B_ID = OTHER_ID + 501
+MISSING_MONTH_ID = OTHER_ID + 530
 
 
 def list_rows(response):
@@ -809,7 +855,7 @@ def check_top_month(client):
     """The month list counts recent events; the all-time list counts downloads."""
     games = db.get_collection('games')
     events = db.get_collection('download_events')
-    now = datetime.utcnow()
+    now = db.utcnow()
     documents = [
         {'_id': ObjectId(), 'id': MONTH_A_ID, 'title': 'Month A Game',
          'vendor': OTHER_VENDOR, 'downloads': 7, 'date': FIXTURES[0]['date'],
@@ -826,6 +872,9 @@ def check_top_month(client):
         + [{'game_id': MONTH_B_ID, 'file_id': 1, 'client': 'b', 'at': now}]
         + [{'game_id': MONTH_B_ID, 'file_id': 1, 'client': f'old{number}',
             'at': now - timedelta(days=40)} for number in range(5)]
+        # The most downloaded id is not in the catalogue: it must not take a slot.
+        + [{'game_id': MISSING_MONTH_ID, 'file_id': 1, 'client': f'gone{number}',
+            'at': now} for number in range(9)]
     )
 
     problems = []
@@ -833,14 +882,22 @@ def check_top_month(client):
         cleanup.callback(games.delete_many,
                          {'_id': {'$in': [document['_id'] for document in documents]}})
         cleanup.callback(events.delete_many,
-                         {'game_id': {'$in': [MONTH_A_ID, MONTH_B_ID]}})
+                         {'game_id': {'$in': [MONTH_A_ID, MONTH_B_ID, MISSING_MONTH_ID]}})
+        cleanup.callback(db.top_month.cache_clear)
         games.insert_many(documents)
         events.insert_many(month_events)
+        db.top_month.cache_clear()
         with patch.dict(config, per_page=10):
             month = client.get('/games/top/month')
             all_time = client.get('/games/top')
             legacy = client.get('/games/top/all/page/2')
             legacy_first = client.get('/games/top/all')
+        top_one = db.get_top_month(1, limit=1)
+        top_one_count = db.count_top_month(limit=1)
+
+    if [row['title'] for row in top_one] != ['Month A Game'] or top_one_count != 1:
+        problems.append(f'a top-1 month list is {[row["title"] for row in top_one]} '
+                        f'with count {top_one_count}, expected Month A Game and 1')
 
     if month.status_code != 200:
         problems.append(f'month status {month.status_code}, expected 200')
@@ -889,6 +946,7 @@ def check_top_month_empty(client):
         if saved:
             cleanup.callback(events.insert_many, saved)
         events.delete_many({})
+        db.top_month.cache_clear()
         response = client.get('/games/top/month')
 
     if response.status_code != 200:
@@ -1404,6 +1462,7 @@ def run_checks():
         run.verify('description tolerance', lambda: check_description_rendering(client))
         run.verify('download endpoints', lambda: check_download_endpoints(client))
         run.verify('download deduplication', lambda: check_download_dedupe(client))
+        run.verify('download salt', check_download_salt)
         run.verify('unavailable files', lambda: check_unavailable_files(client))
 
         run.check(client, 'GET', '/games/search', 200, contains='name="q"')

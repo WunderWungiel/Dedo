@@ -1,8 +1,6 @@
 """JAD rewriting and download client keys, without any Flask routes."""
 
 import hashlib
-import os
-import secrets
 
 # Phones pick the installer by Content-Type. Python knows these types only from
 # the host's /etc/mime.types, which the Alpine image lacks, so set them here.
@@ -13,10 +11,6 @@ DOWNLOAD_TYPES = {
     '.jad': 'text/vnd.sun.j2me.app-descriptor',
     '.zip': 'application/zip',
 }
-
-# Keep client keys stable for the life of the process, and across processes
-# only when the operator sets a salt.
-SECRET = os.environ.get('DEDO_DOWNLOAD_SALT') or secrets.token_hex(32)
 
 JAR_URL_KEY = 'midlet-jar-url'
 JAR_SIZE_KEY = 'midlet-jar-size'

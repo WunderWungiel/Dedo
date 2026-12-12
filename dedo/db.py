@@ -1,5 +1,8 @@
+import functools
+import os
 import re
-from datetime import datetime, timedelta
+import secrets
+from datetime import UTC, datetime, timedelta
 
 import pymongo
 from pymongo.errors import DuplicateKeyError
@@ -19,6 +22,28 @@ client = pymongo.MongoClient(
 
 def get_collection(collection_name):
     return client[MONGO_DB].get_collection(collection_name)
+
+
+def utcnow() -> datetime:
+    """The current UTC time, naive, as pymongo returns stored datetimes."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+@functools.cache
+def get_download_salt() -> str:
+    """The salt for download client keys, the same in every worker process.
+
+    DEDO_DOWNLOAD_SALT wins. Otherwise the first process to ask stores a random
+    salt in the settings collection, and every other process reads that one.
+    """
+    salt = os.environ.get('DEDO_DOWNLOAD_SALT')
+    if salt:
+        return salt
+    settings = get_collection('settings')
+    settings.update_one({'_id': 'download_salt'},
+                        {'$setOnInsert': {'value': secrets.token_hex(32)}},
+                        upsert=True)
+    return settings.find_one({'_id': 'download_salt'})['value']
 
 
 def _title_regex(query):
@@ -97,7 +122,7 @@ def log_search(query: str) -> None:
     get_collection('searches').insert_one({
         'query': query,
         'key': query.casefold().strip(),
-        'at': datetime.utcnow(),
+        'at': utcnow(),
     })
 
 
@@ -116,7 +141,7 @@ def get_last_found(limit: int = 20) -> list[str]:
 
 def count_searches_today() -> int:
     """Searches logged since 00:00 UTC."""
-    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    today = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     return get_collection('searches').count_documents({'at': {'$gte': today}})
 
 
@@ -147,44 +172,46 @@ def get_top_games(page: int, limit: int = 50) -> list[dict]:
     return get_collection('games').aggregate(pipeline).to_list()
 
 
-def get_top_month(page: int, limit: int = 50, days: int = 30) -> list[dict]:
-    """Top games by download events in the last days, newest count first."""
-    per_page = config['per_page']
-    skip = (page - 1) * per_page
-    if skip >= limit:
-        return []
+@ttl_cache(300)
+def top_month(limit: int = 50, days: int = 30) -> list[dict]:
+    """The month's top games, at most limit, each with period_downloads.
 
-    since = datetime.utcnow() - timedelta(days=days)
-    pipeline = [
+    Events of games missing from the catalogue are skipped before the cap, so
+    the list and its count always agree. Cached: it groups a month of events.
+    """
+    since = utcnow() - timedelta(days=days)
+    ranked = get_collection('download_events').aggregate([
         {'$match': {'at': {'$gte': since}}},
         {'$group': {'_id': '$game_id', 'period_downloads': {'$sum': 1}}},
         {'$sort': {'period_downloads': -1, '_id': 1}},
-        {'$limit': limit},
-        {'$skip': skip},
-        {'$limit': min(per_page, limit - skip)},
-        {'$lookup': {'from': 'games', 'localField': '_id',
-                     'foreignField': 'id', 'as': 'game'}},
-        {'$unwind': '$game'},
-        {'$replaceRoot': {'newRoot': {'$mergeObjects': [
-            '$game', {'period_downloads': '$period_downloads'}]}}},
-        {'$project': {'_id': 0, 'resolutions': 0}},
-    ]
-    return get_collection('download_events').aggregate(pipeline).to_list()
+    ]).to_list()
+
+    rows = []
+    games = get_collection('games')
+    for start in range(0, len(ranked), limit):
+        chunk = ranked[start:start + limit]
+        found = {game['id']: game for game in games.find(
+            {'id': {'$in': [row['_id'] for row in chunk]}},
+            {'_id': 0, 'resolutions': 0})}
+        for row in chunk:
+            game = found.get(row['_id'])
+            if game is not None:
+                rows.append({**game, 'period_downloads': row['period_downloads']})
+                if len(rows) == limit:
+                    return rows
+    return rows
+
+
+def get_top_month(page: int, limit: int = 50, days: int = 30) -> list[dict]:
+    """One page of the month's top games."""
+    per_page = config['per_page']
+    skip = (page - 1) * per_page
+    return top_month(limit, days)[skip:skip + per_page]
 
 
 def count_top_month(limit: int = 50, days: int = 30) -> int:
-    """How many games have a download event in the last days, capped at limit."""
-    since = datetime.utcnow() - timedelta(days=days)
-    pipeline = [
-        {'$match': {'at': {'$gte': since}}},
-        {'$group': {'_id': '$game_id'}},
-        {'$lookup': {'from': 'games', 'localField': '_id',
-                     'foreignField': 'id', 'as': 'game'}},
-        {'$unwind': '$game'},
-        {'$count': 'total'},
-    ]
-    counts = get_collection('download_events').aggregate(pipeline).to_list()
-    return min(counts[0]['total'] if counts else 0, limit)
+    """How many games the month's top list holds, at most limit."""
+    return len(top_month(limit, days))
 
 
 def search(query, page=None, return_total=False):
@@ -304,7 +331,7 @@ def record_download(game_id: int, file_id: int, client: str,
                     window_minutes: int = 10) -> bool:
     """Count one download per client and file, ignoring repeats in the window."""
     events = get_collection('download_events')
-    now = datetime.utcnow()
+    now = utcnow()
     since = now - timedelta(minutes=window_minutes)
 
     if events.find_one({'client': client, 'file_id': file_id,

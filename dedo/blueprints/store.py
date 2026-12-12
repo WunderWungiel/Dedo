@@ -84,7 +84,7 @@ def _download_response(id, file_id, jar):
     if request.method != 'HEAD':
         client = downloads.client_key(
             request.remote_addr or '', request.user_agent.string or '',
-            downloads.SECRET)
+            db.get_download_salt())
         db.record_download(id, file_id, client)
 
     mimetype = downloads.DOWNLOAD_TYPES.get(os.path.splitext(filename)[1].lower())
@@ -134,6 +134,11 @@ def search():
     if query is None:
         return redirect(url_for('store.search', text="At least 3 characters!"))
 
+    # Only searches typed into the form are remembered: links to results,
+    # "Last found" ones included, are followed by crawlers and reloaded.
+    if db.count_search(query):
+        db.log_search(query)
+
     # A slash cannot be a path segment, so those queries use the query form.
     if '/' in query:
         return redirect(url_for('store.search', q=query, page=1))
@@ -152,9 +157,6 @@ def _search_results(query, page, endpoint, url_args):
         endpoint, config['per_page'], url_args)
     if redirect_response:
         return redirect_response
-
-    if page == 1:
-        db.log_search(query)
 
     return render_template("search_results.html", results=results, query=query,
                            endpoint=endpoint, url_args=url_args, pages=pages)

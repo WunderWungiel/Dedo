@@ -971,6 +971,43 @@ def check_cache():
     return problems
 
 
+def check_unmigrated_download(client):
+    """A download is served even when a string downloads cannot be incremented."""
+    games = db.get_collection('games')
+    events = db.get_collection('download_events')
+    document = {
+        '_id': ObjectId(), 'id': OTHER_ID + 550, 'title': 'String Downloads Game',
+        'vendor': OTHER_VENDOR, 'downloads': '4', 'date': FIXTURES[0]['date'],
+        'banner': False,
+        'resolutions': {'240x320': {'Nokia': [
+            {'type': 'jar', 'id': 780, 'filename': 'smoke.jar'}]}},
+    }
+
+    problems = []
+    with ExitStack() as cleanup:
+        cleanup.callback(games.delete_one, {'_id': document['_id']})
+        cleanup.callback(events.delete_many, {'game_id': document['id']})
+        games.insert_one(document)
+
+        response = client.get(
+            f'/games/{document["id"]}/download-jar/780',
+            headers={'User-Agent': 'Unmigrated/1.0'},
+            environ_overrides={'REMOTE_ADDR': '198.51.100.20'})
+
+        stored = games.find_one({'id': document['id']}, {'downloads': 1})
+        counted = events.count_documents({'game_id': document['id']})
+
+    if response.status_code != 200:
+        problems.append(f'status {response.status_code}, expected 200')
+    elif response.data != FIXTURE_FILES[os.path.join(CONTENT_DIR, 'files', 'smoke.jar')]:
+        problems.append('the JAR body is not the fixture bytes')
+    if stored.get('downloads') != '4' or type(stored.get('downloads')) is not str:
+        problems.append(f"downloads changed to {stored.get('downloads')!r}, expected '4'")
+    if counted != 1:
+        problems.append(f'{counted} download events, expected 1')
+    return problems
+
+
 def check_api_search_order(client):
     """The JSON API search keeps its pre-parity insertion order, not newest first."""
     games = db.get_collection('games')
@@ -1724,6 +1761,7 @@ def run_checks():
         run.verify('download deduplication', lambda: check_download_dedupe(client))
         run.verify('download salt', check_download_salt)
         run.verify('unavailable files', lambda: check_unavailable_files(client))
+        run.verify('unmigrated download', lambda: check_unmigrated_download(client))
 
         run.check(client, 'GET', '/games/search', 200, contains='name="q"')
         run.check(client, 'POST', '/games/search', 302, location='/games/search/Smoke/page/1',

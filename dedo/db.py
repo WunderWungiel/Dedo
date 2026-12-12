@@ -5,7 +5,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 
 import pymongo
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, WriteError
 
 from .cache import ttl_cache
 from .config import MONGO_DB, MONGO_URI, config
@@ -360,7 +360,12 @@ def record_download(game_id: int, file_id: int, client: str,
 
     events.insert_one({'game_id': game_id, 'file_id': file_id,
                        'client': client, 'at': now})
-    get_collection('games').update_one({'id': game_id}, {'$inc': {'downloads': 1}})
+    try:
+        get_collection('games').update_one({'id': game_id}, {'$inc': {'downloads': 1}})
+    except WriteError:
+        # A catalogue that has not run migrate-catalogue stores downloads as
+        # text: the count stays stale, but the phone still gets the file.
+        pass
     return True
 
 # Derived from the games collection, which can gain rows between restarts:

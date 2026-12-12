@@ -162,7 +162,32 @@ def top_games(page=None):
     if redirect_response:
         return redirect_response
 
-    return render_template("list.html", endpoint=request.endpoint, results=results, text="TOP 50 games", description="The 50 most downloaded free mobile games.", pages=pages)
+    return render_template("list.html", endpoint=request.endpoint, results=results, text="TOP 50 games", description="The 50 most downloaded free mobile games.", pages=pages, count_field='downloads', top_view='all')
+
+
+@store.route("/games/top/month")
+@store.route("/games/top/month/page/<int(signed=True):page>")
+def top_month(page=None):
+
+    page = page if page is not None else 1
+    total = db.count_top_month(limit=50)
+    results, pages, redirect_response = helpers.paginate(
+        page, total, lambda page: db.get_top_month(page),
+        request.endpoint, config['per_page'])
+    if redirect_response:
+        return redirect_response
+
+    notice = None if total else "No downloads in the last 30 days yet."
+
+    return render_template("list.html", endpoint=request.endpoint, results=results, text="TOP 50 games", description="The 50 most downloaded free mobile games this month.", pages=pages, count_field='period_downloads', top_view='month', notice=notice)
+
+
+@store.route("/games/top/all")
+@store.route("/games/top/all/page/<int(signed=True):page>")
+def top_all_legacy(page=None):
+    page = page if page is not None else 1
+    args = {'page': page} if page > 1 else {}
+    return redirect(url_for('store.top_games', **args), code=301)
 
 
 @store.route("/games/latest")
@@ -302,7 +327,7 @@ def _sitemap_entries():
     """(absolute URL, lastmod) for every page worth indexing, in a stable order."""
     url = helpers.canonical_url_for
     entries = [(url(endpoint), None) for endpoint in (
-        'store.games', 'store.top_games', 'store.latest_games',
+        'store.games', 'store.top_games', 'store.top_month', 'store.latest_games',
         'store.browse_games', 'store.vendors', 'store.games_resolutions')]
 
     for vendor in db.get_vendors():

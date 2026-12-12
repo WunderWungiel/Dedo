@@ -6,12 +6,20 @@
 {% block title %}{{ (title|default(text|default('Games', true), true))|trim }} • Dedomil{% endblock %}
 
 {% block content %}
+        {% if top_view is defined %}
+        <div class="NHRY">View as: {% if top_view == 'month' %}Month{% else %}<a href="{{ url_for('store.top_month') }}" class="bluelink">Month</a>{% endif %} | {% if top_view == 'all' %}All Time{% else %}<a href="{{ url_for('store.top_games') }}" class="bluelink">All Time</a>{% endif %}</div>
+        {% endif %}
+
         {% if text is defined %}
         <div class="NHRY">{{ text }}</div>
         {% endif %}
 
+        {% if notice is defined and notice %}
+        <div class="OPIS">{{ notice }}</div>
+        {% endif %}
+
         {% for result in results %}
-        {{ game_row(result) }}
+        {{ game_row(result, result[count_field] if count_field is defined else None) }}
         {% endfor %}
 
         {% include 'includes/pagination.html' %}

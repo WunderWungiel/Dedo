@@ -114,6 +114,46 @@ def get_top_games(page: int, limit: int = 50) -> list[dict]:
     return get_collection('games').aggregate(pipeline).to_list()
 
 
+def get_top_month(page: int, limit: int = 50, days: int = 30) -> list[dict]:
+    """Top games by download events in the last days, newest count first."""
+    per_page = config['per_page']
+    skip = (page - 1) * per_page
+    if skip >= limit:
+        return []
+
+    since = datetime.utcnow() - timedelta(days=days)
+    pipeline = [
+        {'$match': {'at': {'$gte': since}}},
+        {'$group': {'_id': '$game_id', 'period_downloads': {'$sum': 1}}},
+        {'$sort': {'period_downloads': -1, '_id': 1}},
+        {'$limit': limit},
+        {'$skip': skip},
+        {'$limit': min(per_page, limit - skip)},
+        {'$lookup': {'from': 'games', 'localField': '_id',
+                     'foreignField': 'id', 'as': 'game'}},
+        {'$unwind': '$game'},
+        {'$replaceRoot': {'newRoot': {'$mergeObjects': [
+            '$game', {'period_downloads': '$period_downloads'}]}}},
+        {'$project': {'_id': 0, 'resolutions': 0}},
+    ]
+    return get_collection('download_events').aggregate(pipeline).to_list()
+
+
+def count_top_month(limit: int = 50, days: int = 30) -> int:
+    """How many games have a download event in the last days, capped at limit."""
+    since = datetime.utcnow() - timedelta(days=days)
+    pipeline = [
+        {'$match': {'at': {'$gte': since}}},
+        {'$group': {'_id': '$game_id'}},
+        {'$lookup': {'from': 'games', 'localField': '_id',
+                     'foreignField': 'id', 'as': 'game'}},
+        {'$unwind': '$game'},
+        {'$count': 'total'},
+    ]
+    counts = get_collection('download_events').aggregate(pipeline).to_list()
+    return min(counts[0]['total'] if counts else 0, limit)
+
+
 def search(query, page=None, return_total=False):
 
     regex = _title_regex(query)

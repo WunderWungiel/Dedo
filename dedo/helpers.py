@@ -155,6 +155,15 @@ def image_filename(value: str | dict | None) -> str | None:
     return None
 
 
+def spaced_int(value):
+    """A count with a space as the thousands separator, or "0" when unusable."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return "0"
+    return f"{number:,}".replace(",", " ")
+
+
 def date_dmy(value):
     """Render dates as dd.mm.yyyy, leaving already-formatted values alone."""
     if value is None:

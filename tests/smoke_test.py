@@ -23,7 +23,7 @@ import sys
 import tempfile
 import traceback
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 from unittest.mock import patch
@@ -605,6 +605,131 @@ def check_top_50_limit(client):
     return problems
 
 
+MONTH_A_ID = OTHER_ID + 500
+MONTH_B_ID = OTHER_ID + 501
+
+
+def list_rows(response):
+    """(title, DATE text) for every game row, in page order."""
+    page = ET.fromstring(response.data)
+    rows = []
+    for row in page.findall('.//{*}div[@class="GMENU"]'):
+        link = row.find('{*}a')
+        date = row.find('{*}span[@class="DATE"]')
+        if link is not None and date is not None:
+            rows.append((link.text, date.text))
+    return rows
+
+
+def check_spaced_int():
+    """Counts print with spaces as thousands separators."""
+    problems = []
+    for value, expected in ((0, '0'), (999, '999'), (1000, '1 000'),
+                            (1519378, '1 519 378'), ('63867', '63 867'),
+                            (None, '0')):
+        result = helpers.spaced_int(value)
+        if result != expected:
+            problems.append(f'spaced_int({value!r}) is {result!r}, expected {expected!r}')
+    return problems
+
+
+def check_top_month(client):
+    """The month list counts recent events; the all-time list counts downloads."""
+    games = db.get_collection('games')
+    events = db.get_collection('download_events')
+    now = datetime.utcnow()
+    documents = [
+        {'_id': ObjectId(), 'id': MONTH_A_ID, 'title': 'Month A Game',
+         'vendor': OTHER_VENDOR, 'downloads': 7, 'date': FIXTURES[0]['date'],
+         'banner': False,
+         'resolutions': {'240x320': {'Nokia': [{'type': 'jar'}]}}},
+        {'_id': ObjectId(), 'id': MONTH_B_ID, 'title': 'Month B Game',
+         'vendor': OTHER_VENDOR, 'downloads': 8, 'date': FIXTURES[0]['date'],
+         'banner': False,
+         'resolutions': {'240x320': {'Nokia': [{'type': 'jar'}]}}},
+    ]
+    month_events = (
+        [{'game_id': MONTH_A_ID, 'file_id': 1, 'client': f'a{number}', 'at': now}
+         for number in range(3)]
+        + [{'game_id': MONTH_B_ID, 'file_id': 1, 'client': 'b', 'at': now}]
+        + [{'game_id': MONTH_B_ID, 'file_id': 1, 'client': f'old{number}',
+            'at': now - timedelta(days=40)} for number in range(5)]
+    )
+
+    problems = []
+    with ExitStack() as cleanup:
+        cleanup.callback(games.delete_many,
+                         {'_id': {'$in': [document['_id'] for document in documents]}})
+        cleanup.callback(events.delete_many,
+                         {'game_id': {'$in': [MONTH_A_ID, MONTH_B_ID]}})
+        games.insert_many(documents)
+        events.insert_many(month_events)
+        with patch.dict(config, per_page=10):
+            month = client.get('/games/top/month')
+            all_time = client.get('/games/top')
+            legacy = client.get('/games/top/all/page/2')
+            legacy_first = client.get('/games/top/all')
+
+    if month.status_code != 200:
+        problems.append(f'month status {month.status_code}, expected 200')
+    else:
+        found = list_rows(month)
+        if found[:2] != [('Month A Game', '3x'), ('Month B Game', '1x')]:
+            problems.append(f'month lists {found[:2]}, expected A 3x then B 1x')
+        if any(count == '6x' for _, count in found):
+            problems.append('month counted events older than 30 days')
+        body = month.get_data(as_text=True)
+        if 'View as:' not in body or 'href="/games/top"' not in body:
+            problems.append('month page lacks the View as line or the All Time link')
+        if 'href="/games/top/month"' in body:
+            problems.append('month page links to itself in the View as line')
+
+    if all_time.status_code != 200:
+        problems.append(f'all-time status {all_time.status_code}, expected 200')
+    else:
+        found = dict(list_rows(all_time))
+        for title, expected in ((GAME_TITLE, '5x'), (OTHER_TITLE, '50x'),
+                                ('Month A Game', '7x')):
+            if found.get(title) != expected:
+                problems.append(f'all-time count for {title!r} is {found.get(title)!r}, '
+                                f'expected {expected!r}')
+        body = all_time.get_data(as_text=True)
+        if 'View as:' not in body or 'href="/games/top/month"' not in body:
+            problems.append('all-time page lacks the View as line or the Month link')
+
+    for response, expected, label in (
+            (legacy, '/games/top/page/2', 'page 2'),
+            (legacy_first, '/games/top', 'page 1')):
+        if response.status_code != 301:
+            problems.append(f'legacy top {label} status {response.status_code}, expected 301')
+        elif response.headers.get('Location') != expected:
+            problems.append(f'legacy top {label} redirects to '
+                            f'{response.headers.get("Location")!r}, expected {expected!r}')
+    return problems
+
+
+def check_top_month_empty(client):
+    """A quiet month is an explanatory 200 page, not a redirect home."""
+    events = db.get_collection('download_events')
+    problems = []
+    with ExitStack() as cleanup:
+        saved = list(events.find())
+        if saved:
+            cleanup.callback(events.insert_many, saved)
+        events.delete_many({})
+        response = client.get('/games/top/month')
+
+    if response.status_code != 200:
+        problems.append(f'status {response.status_code}, expected 200')
+    else:
+        body = response.get_data(as_text=True)
+        if 'No downloads in the last 30 days yet.' not in body:
+            problems.append('empty month lacks the explanatory message')
+        if 'href="/games/top"' not in body:
+            problems.append('empty month lacks the All Time link')
+    return problems
+
+
 def check_image_filename_normalization():
     """Stored filenames are trimmed before they are turned into URLs."""
     problems = []
@@ -1039,6 +1164,7 @@ def run_checks():
         return problems
 
     run.verify('meta description', check_meta_description)
+    run.verify('spaced int', check_spaced_int)
     run.verify('JAD rewrite variants', check_jad_rewrite_variants)
 
     with app.test_client() as client:
@@ -1140,6 +1266,8 @@ def run_checks():
         run.check(client, 'GET', '/games/top/page/0', 302, location_exact='/games/top')
         run.check(client, 'GET', '/games/top/page/99', 302, location_exact=last_top_url)
         run.verify('Top 50 caps the partial final page', lambda: check_top_50_limit(client))
+        run.verify('top month', lambda: check_top_month(client))
+        run.verify('empty top month', lambda: check_top_month_empty(client))
         run.check(client, 'GET', '/games/latest', 200,
                   contains=[OTHER_TITLE, '03.02.2021'], lacks='2021-02-03 00:00:00')
 

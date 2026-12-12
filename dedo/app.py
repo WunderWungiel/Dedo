@@ -61,6 +61,11 @@ def date_dmy_filter(value):
     return helpers.date_dmy(value)
 
 
+@app.template_filter('spaced_int')
+def spaced_int_filter(value):
+    return helpers.spaced_int(value)
+
+
 @app.route("/static/content/<path:filename>")
 def content(filename):
     mimetype = DOWNLOAD_TYPES.get(splitext(filename)[1].lower())

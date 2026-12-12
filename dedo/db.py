@@ -45,12 +45,17 @@ def ping():
 def create_indexes():
     games_collection = get_collection('games')
     events = get_collection('download_events')
+    searches = get_collection('searches')
     event_indexes = [
         events.create_index([("client", 1), ("file_id", 1), ("at", -1)],
                             name="download_client_file_at"),
         events.create_index([("at", 1)], name="download_events_ttl",
                             expireAfterSeconds=35 * 86400),
         events.create_index([("at", -1), ("game_id", 1)], name="download_at_game"),
+    ]
+    search_indexes = [
+        searches.create_index([("at", -1)], name="search_at_ttl",
+                              expireAfterSeconds=7 * 86400),
     ]
     try:
         game_indexes = [
@@ -69,7 +74,7 @@ def create_indexes():
         raise RuntimeError(
             f"Cannot create the unique id index; duplicate game ids: {ids}"
         ) from error
-    return game_indexes + event_indexes
+    return game_indexes + event_indexes + search_indexes
 
 
 def count_games(conditions=None, resolution=None, limit=None):
@@ -85,6 +90,34 @@ def count_search(query):
     if regex is None:
         return 0
     return get_collection('games').count_documents({'title': regex})
+
+
+def log_search(query: str) -> None:
+    """Remember a search that returned at least one result."""
+    get_collection('searches').insert_one({
+        'query': query,
+        'key': query.casefold().strip(),
+        'at': datetime.utcnow(),
+    })
+
+
+def get_last_found(limit: int = 20) -> list[str]:
+    """Recent distinct searches, newest first, in their latest spelling."""
+    pipeline = [
+        {'$sort': {'at': -1, '_id': -1}},
+        {'$group': {'_id': '$key', 'query': {'$first': '$query'},
+                    'at': {'$first': '$at'}, 'last_id': {'$first': '$_id'}}},
+        {'$sort': {'at': -1, 'last_id': -1}},
+        {'$limit': limit},
+    ]
+    return [document['query']
+            for document in get_collection('searches').aggregate(pipeline)]
+
+
+def count_searches_today() -> int:
+    """Searches logged since 00:00 UTC."""
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    return get_collection('searches').count_documents({'at': {'$gte': today}})
 
 
 def get_top_games(page: int, limit: int = 50) -> list[dict]:

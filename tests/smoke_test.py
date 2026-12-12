@@ -38,7 +38,7 @@ from dedo.blueprints import store as store_module
 from dedo.config import CONTENT_DIR, config
 
 # Every collection the fixtures or the requests write to.
-COLLECTIONS = ['games', 'download_events']
+COLLECTIONS = ['games', 'download_events', 'searches']
 
 GAME_ID = 900000001
 OTHER_ID = 900000002
@@ -254,8 +254,10 @@ def seed(cleanup):
             destination.write(data)
 
     games = db.get_collection('games')
+    searches = db.get_collection('searches')
     documents = [dict(fixture, _id=ObjectId()) for fixture in FIXTURES]
     # Register before writing so a partial insert can be cleaned up too.
+    cleanup.callback(searches.delete_many, {})
     cleanup.callback(games.delete_many, {'_id': {'$in': [document['_id'] for document in documents]}})
     games.insert_many(documents)
 
@@ -264,6 +266,8 @@ def check_indexes():
     names = {index['name'] for index in db.get_collection('games').list_indexes()}
     expected = {'_id_', 'id_unique', 'vendor', 'downloads_desc', 'banner'}
     missing = sorted(expected - names)
+    search_names = {index['name'] for index in db.get_collection('searches').list_indexes()}
+    missing += ['searches.' + name for name in {'_id_', 'search_at_ttl'} - search_names]
     return [f"missing indexes: {', '.join(missing)}"] if missing else []
 
 
@@ -367,6 +371,82 @@ def check_newest_first(client):
             problems.append(f'{label} page lacks the newest-first fixtures')
         elif body.index('Order Game New') > body.index('Order Game Old'):
             problems.append(f'{label} page lists the 2020 game before the 2021 one')
+    return problems
+
+
+def check_search_history(client):
+    """Successful searches are remembered newest first; failures are not."""
+    searches = db.get_collection('searches')
+    searches.delete_many({})
+    client.get('/games/search/Smoke')
+    client.get('/games/search/Other')
+    client.get('/games/search/NoSuchGame')
+    form = client.get('/games/search')
+    body = form.get_data(as_text=True)
+    stored = [document['query'] for document in searches.find()]
+
+    problems = []
+    if form.status_code != 200:
+        return [f'search form returned {form.status_code}, expected 200']
+    if 'Last found:' not in body:
+        problems.append('search form lacks "Last found:"')
+    for query in ('Smoke', 'Other'):
+        if query not in body:
+            problems.append(f'search form lacks the successful query {query!r}')
+    if 'NoSuchGame' in body:
+        problems.append('search form lists a query that found nothing')
+    if 'Smoke' in body and 'Other' in body and body.index('Other') > body.index('Smoke'):
+        problems.append('search history is not newest first')
+    if 'Today search: 2' not in body:
+        problems.append(f'search form does not show "Today search: 2": {body[-300:]!r}')
+    if sorted(stored) != ['Other', 'Smoke']:
+        problems.append(f'stored searches are {stored!r}, expected Other and Smoke')
+    return problems
+
+
+def check_search_history_safety(client):
+    """Public search history escapes hostile text and refuses short queries."""
+    games = db.get_collection('games')
+    searches = db.get_collection('searches')
+    fixture = {
+        '_id': ObjectId(), 'id': OTHER_ID + 520, 'title': '<b>a.* game',
+        'vendor': 'Safety Vendor', 'downloads': 0,
+        'date': datetime(2020, 1, 1), 'banner': False, 'resolutions': {},
+    }
+    problems = []
+    with ExitStack() as cleanup:
+        cleanup.callback(games.delete_many, {'_id': fixture['_id']})
+        games.insert_one(fixture)
+        searches.delete_many({})
+
+        found = client.get('/games/search/' + quote('<b>a.*'))
+        if found.status_code != 200:
+            problems.append(f'literal search returned {found.status_code}, expected 200')
+
+        refused = client.post('/games/search', data={'q': 'ab'})
+        if refused.status_code != 302:
+            problems.append(f'short search returned {refused.status_code}, expected 302')
+        elif 'At+least+3+characters' not in (refused.headers.get('Location') or ''):
+            problems.append(f'short search redirected to {refused.headers.get("Location")!r}')
+
+        form = client.get('/games/search')
+        body = form.get_data(as_text=True)
+        stored = [document['query'] for document in searches.find()]
+
+        before = searches.count_documents({})
+        paged = client.get('/games/search/' + quote('<b>a.*') + '/page/2')
+        after = searches.count_documents({})
+
+    if '&lt;b&gt;a.*' not in body:
+        problems.append('the search history does not show the query escaped')
+    if '<b>a.*' in body:
+        problems.append('the search history shows the query as raw HTML')
+    if stored != ['<b>a.*']:
+        problems.append(f'stored searches are {stored!r}, expected only the literal query')
+    if paged.status_code not in (200, 302):
+        problems.append(f'paging returned {paged.status_code}, expected 200 or 302')
+    if after != before:
+        problems.append(f'paging added {after - before} search row(s)')
     return problems
 
 
@@ -1329,15 +1409,20 @@ def run_checks():
         run.check(client, 'GET', '/games/search', 200, contains='name="q"')
         run.check(client, 'POST', '/games/search', 302, location='/games/search/Smoke/page/1',
                   data={'q': 'Smoke'})
-        run.check(client, 'POST', '/games/search', 302, location_exact='/', data={'q': ''})
+        run.check(client, 'POST', '/games/search', 302, location='At+least+3+characters',
+                  data={'q': ''})
         run.check(client, 'GET', '/games/search/Smoke', 200, contains=GAME_TITLE)
         run.check(client, 'GET', '/games/search/Smoke/page/2', 302, location_exact='/games/search/Smoke')
+        run.verify('search history', lambda: check_search_history(client))
+        run.verify('search history safety', lambda: check_search_history_safety(client))
 
         # Regex metacharacters and long input must not reach re.compile unescaped:
-        # no 500 and no runaway regex. A literal query with no match redirects,
-        # while a pattern treated as a regex would match both fixtures.
-        run.check(client, 'GET', '/games/search/%28', 302, location='No+matches+found')
-        run.check(client, 'GET', '/games/search/.%2A', 302, location='No+matches+found')
+        # no 500 and no runaway regex. Queries under three characters are refused
+        # before searching; longer literal ones with no match redirect.
+        run.check(client, 'GET', '/games/search/%28', 302, location='At+least+3+characters')
+        run.check(client, 'GET', '/games/search/.%2A', 302, location='At+least+3+characters')
+        run.check(client, 'GET', '/games/search/%28%28%28', 302, location='No+matches+found')
+        run.check(client, 'GET', '/games/search/.%2A%2A', 302, location='No+matches+found')
         run.check(client, 'GET', '/games/search/' + quote(GAME_TITLE + ' ' * 190), 200,
                   contains=GAME_TITLE)
         # More than 100 non-whitespace characters, all regex metacharacters.

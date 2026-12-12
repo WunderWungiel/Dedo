@@ -11,6 +11,22 @@ from ..config import CONTENT_DIR, config
 
 store = Blueprint('store', __name__)
 
+SEARCH_MIN_LENGTH = 3
+SEARCH_MAX_LENGTH = 25
+
+
+def _clean_search(query):
+    """Strip and cap a query, or None when it is shorter than the minimum."""
+    query = (query or '').strip()[:SEARCH_MAX_LENGTH]
+    return query if len(query) >= SEARCH_MIN_LENGTH else None
+
+
+def _search_form(text=None):
+    return render_template(
+        "search.html", text=text,
+        last_found=db.get_last_found(),
+        today=db.count_searches_today())
+
 
 def _game_or_404(id):
     game = db.get_game(id)
@@ -105,15 +121,18 @@ def search():
     if request.method == 'GET':
         query = request.args.get('q')
         if query:
+            query = _clean_search(query)
+            if query is None:
+                return redirect(url_for('store.search', text="At least 3 characters!"))
             page = request.args.get('page', type=int)
             return _search_results(query, 1 if page is None else page,
                                    request.endpoint, {'q': query})
-        return render_template("search.html", text=request.args.get('text'))
+        return _search_form(request.args.get('text'))
 
-    query = request.form.get('q')
+    query = _clean_search(request.form.get('q'))
 
-    if not query:
-        return redirect(url_for('store.root'))
+    if query is None:
+        return redirect(url_for('store.search', text="At least 3 characters!"))
 
     # A slash cannot be a path segment, so those queries use the query form.
     if '/' in query:
@@ -134,6 +153,9 @@ def _search_results(query, page, endpoint, url_args):
     if redirect_response:
         return redirect_response
 
+    if page == 1:
+        db.log_search(query)
+
     return render_template("search_results.html", results=results, query=query,
                            endpoint=endpoint, url_args=url_args, pages=pages)
 
@@ -141,6 +163,10 @@ def _search_results(query, page, endpoint, url_args):
 @store.route("/games/search/<query>")
 @store.route("/games/search/<query>/page/<int(signed=True):page>")
 def search_query(query, page=None):
+
+    query = _clean_search(query)
+    if query is None:
+        return redirect(url_for('store.search', text="At least 3 characters!"))
 
     page = page if page is not None else 1
     return _search_results(query, page, request.endpoint, {'query': query})

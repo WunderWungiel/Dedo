@@ -205,7 +205,7 @@ def latest_games():
 def vendors(page=None):
 
     page = page if page is not None else 1
-    results = db.get_vendors()
+    results = db.get_vendor_totals()
     total = len(results)
 
     if not total:
@@ -236,7 +236,7 @@ def vendor_games(vendor, page=None):
         abort(404)
 
     results, pages, redirect_response = helpers.paginate(
-        page, total, lambda page: db.get_games(conditions={'vendor': vendor}, page=page),
+        page, total, lambda page: db.get_games(conditions={'vendor': vendor}, sort='date', page=page),
         request.endpoint, config['per_page'], {'vendor': vendor})
     if redirect_response:
         return redirect_response
@@ -261,7 +261,7 @@ def vendor_games_query():
         abort(404)
 
     results, pages, redirect_response = helpers.paginate(
-        page, total, lambda page: db.get_games(conditions={'vendor': vendor}, page=page),
+        page, total, lambda page: db.get_games(conditions={'vendor': vendor}, sort='date', page=page),
         request.endpoint, config['per_page'], {'name': vendor})
     if redirect_response:
         return redirect_response

@@ -6,9 +6,10 @@
 
 {% block content %}
         {% for vendor in results %}
-        {% set vendor_href = url_for('store.vendor_games_query', name=vendor) if '/' in vendor else url_for('store.vendor_games', vendor=vendor) %}
+        {% set vendor_name = vendor['vendor'] %}
+        {% set vendor_href = url_for('store.vendor_games_query', name=vendor_name) if '/' in vendor_name else url_for('store.vendor_games', vendor=vendor_name) %}
         <div class="GMENU">
-            <img src="{{ url_for('static', filename='images/arrow-black.gif') }}" alt="." class="icon_img" /> <a href="{{ vendor_href }}" class="bluelink">{{ vendor }}</a>
+            <img src="{{ url_for('static', filename='images/arrow-black.gif') }}" alt="." class="icon_img" /> <a href="{{ vendor_href }}" class="bluelink">{{ vendor_name }}</a> <span class="DATE">{{ vendor['downloads'] | spaced_int }}x</span>
         </div>
         {% endfor %}
 

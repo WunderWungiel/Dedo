@@ -8,7 +8,7 @@ from .cache import ttl_cache
 from .config import MONGO_DB, MONGO_URI, config
 
 # Only these fields may be used as a sort key; the value is the stored name.
-SORT_FIELDS = {"downloads": "downloads", "id": "id"}
+SORT_FIELDS = {"downloads": "downloads", "id": "id", "date": "date"}
 
 client = pymongo.MongoClient(
     MONGO_URI,
@@ -164,7 +164,8 @@ def search(query, page=None, return_total=False):
     conditions = {'title': regex}
     projection = {'resolutions': 0, '_id': 0}
 
-    cursor = games_collection.find(conditions, projection)
+    cursor = games_collection.find(conditions, projection).sort(
+        [('date', -1), ('id', -1)])
 
     if page is not None:
         skip = (page - 1) * config['per_page']
@@ -211,7 +212,10 @@ def get_games(conditions=None, sort=None, limit=None, resolution=None, full_resu
     if sort is not None:
         if sort not in SORT_FIELDS:
             raise ValueError(f"Unsupported sort: {sort}")
-        cursor = cursor.sort(SORT_FIELDS[sort], -1)
+        sort_keys = [(SORT_FIELDS[sort], -1)]
+        if sort != 'id':
+            sort_keys.append(('id', -1))
+        cursor = cursor.sort(sort_keys)
 
     query_limit = limit
     if page is not None:
@@ -285,6 +289,23 @@ def record_download(game_id: int, file_id: int, client: str,
 def get_vendors():
     vendors = client[MONGO_DB].games.distinct("vendor")
     return sorted(vendor for vendor in vendors if vendor)
+
+@ttl_cache(300)
+def get_vendor_totals():
+    """Vendors by their games' total downloads, largest first."""
+    pipeline = [
+        {'$match': {'vendor': {'$type': 'string', '$ne': ''}}},
+        {'$group': {
+            '_id': '$vendor',
+            'downloads': {'$sum': {
+                '$convert': {'input': '$downloads', 'to': 'long',
+                             'onError': 0, 'onNull': 0}}},
+        }},
+        {'$project': {'_id': 0, 'vendor': '$_id', 'downloads': 1}},
+        {'$sort': {'downloads': -1, 'vendor': 1}},
+    ]
+    return get_collection('games').aggregate(pipeline).to_list()
+
 
 @ttl_cache(300)
 def get_sitemap_games():

@@ -278,6 +278,98 @@ def check_vendors():
     return problems
 
 
+def check_home_menu(client):
+    """The home menu lists dedomil's entries, Latest 15 included, in order."""
+    response = client.get('/games')
+    if response.status_code != 200:
+        return [f'home page returned {response.status_code}, expected 200']
+
+    root = ET.fromstring(response.data)
+    expected = [
+        ('/games/search', 'Search Games'),
+        ('/games/latest', 'Latest 15 Games'),
+        ('/games/top', 'TOP 50 Games'),
+        ('/games/vendors', 'Vendors'),
+        ('/games/screens', 'Resolutions'),
+        ('/games/browse', 'All games'),
+    ]
+    wanted = {href for href, _ in expected}
+    found = [(element.get('href'), (element.text or '').strip())
+             for element in root.iter() if element.tag.endswith('}a')]
+    found = [link for link in found if link[0] in wanted]
+    return [] if found == expected else [
+        f'home menu links are {found}, expected {expected}']
+
+
+def check_vendor_ranking(client):
+    """Vendors are listed by total downloads, with the total beside each name."""
+    games = db.get_collection('games')
+    high = {'_id': ObjectId(), 'id': OTHER_ID + 500,
+            'title': 'Ranking High Game', 'vendor': 'Ranking High Vendor',
+            'downloads': 123456, 'date': datetime(2020, 5, 5),
+            'banner': False, 'resolutions': {}}
+    low = dict(high, _id=ObjectId(), id=OTHER_ID + 501,
+               title='Ranking Low Game', vendor='Ranking Low Vendor',
+               downloads=100000)
+    blank = dict(high, _id=ObjectId(), id=OTHER_ID + 502,
+                 title='Ranking Blank Game', vendor='', downloads=999999)
+
+    games.insert_many([high, low, blank])
+    try:
+        db.get_vendor_totals.cache_clear()
+        response = client.get('/games/vendors')
+        body = response.get_data(as_text=True)
+    finally:
+        games.delete_many({'_id': {'$in': [high['_id'], low['_id'], blank['_id']]}})
+        db.get_vendor_totals.cache_clear()
+
+    problems = []
+    if response.status_code != 200:
+        problems.append(f'vendors page returned {response.status_code}, expected 200')
+    elif 'Ranking High Vendor' not in body or 'Ranking Low Vendor' not in body:
+        problems.append('vendors page lacks the ranking fixtures')
+    elif body.index('Ranking High Vendor') > body.index('Ranking Low Vendor'):
+        problems.append('vendors are not sorted by downloads')
+    if '123 456x' not in body:
+        problems.append('vendors page does not show the download total with x')
+    if '999 999x' in body:
+        problems.append('a vendor with an empty name was listed')
+    return problems
+
+
+def check_newest_first(client):
+    """Vendor pages and search results list the newest game first."""
+    games = db.get_collection('games')
+    vendor = 'Order Vendor'
+    old = {'_id': ObjectId(), 'id': OTHER_ID + 510,
+           'title': 'Order Game Old', 'vendor': vendor, 'downloads': 1,
+           'date': datetime(2020, 1, 1), 'banner': False, 'resolutions': {}}
+    new = {'_id': ObjectId(), 'id': OTHER_ID + 511,
+           'title': 'Order Game New', 'vendor': vendor, 'downloads': 1,
+           'date': datetime(2021, 1, 1), 'banner': False, 'resolutions': {}}
+
+    games.insert_many([old, new])
+    try:
+        responses = {
+            'vendor': client.get('/games/vendor/' + quote(vendor)),
+            'search': client.get('/games/search/' + quote('Order Game')),
+        }
+    finally:
+        games.delete_many({'_id': {'$in': [old['_id'], new['_id']]}})
+
+    problems = []
+    for label, response in responses.items():
+        if response.status_code != 200:
+            problems.append(f'{label} page returned {response.status_code}, expected 200')
+            continue
+        body = response.get_data(as_text=True)
+        if 'Order Game New' not in body or 'Order Game Old' not in body:
+            problems.append(f'{label} page lacks the newest-first fixtures')
+        elif body.index('Order Game New') > body.index('Order Game Old'):
+            problems.append(f'{label} page lists the 2020 game before the 2021 one')
+    return problems
+
+
 def check_migrate_catalogue():
     """The catalogue migration gives files ids and makes downloads integers."""
     from dedo import migrations
@@ -877,7 +969,8 @@ def check_vendor_pagination(client):
          'resolutions': {'240x320': {'Nokia': [{'type': 'jar'}]}}}
         for number in range(1, 13)
     ]
-    expected = {f'Page Vendor Game {number:02d}' for number in range(6, 11)}
+    # Newest first: ids rise with the number, so page 2 holds 07 down to 03.
+    expected = {f'Page Vendor Game {number:02d}' for number in range(3, 8)}
 
     problems = []
     with ExitStack() as cleanup:
@@ -1169,7 +1262,10 @@ def run_checks():
 
     with app.test_client() as client:
         run.check(client, 'GET', '/', 301, location='/games')
-        run.check(client, 'GET', '/games', 200, contains=f'/games/{GAME_ID}/screens')
+        run.check(client, 'GET', '/games', 200,
+                  contains=[f'/games/{GAME_ID}/screens', '/games/latest',
+                            'Latest 15 Games'])
+        run.verify('home menu', lambda: check_home_menu(client))
         run.check(client, 'GET', f'/games/{GAME_ID}?page=3&x=1', 200,
                   contains=[f'<link rel="canonical" href="{canonical_base}/games/{GAME_ID}" />',
                             f'<meta property="og:url" content="{canonical_base}/games/{GAME_ID}" />',
@@ -1272,6 +1368,8 @@ def run_checks():
                   contains=[OTHER_TITLE, '03.02.2021'], lacks='2021-02-03 00:00:00')
 
         run.check(client, 'GET', '/games/vendors', 200)
+        run.verify('vendor ranking', lambda: check_vendor_ranking(client))
+        run.verify('newest first', lambda: check_newest_first(client))
         run.check(client, 'GET', f'/games/vendor/{quote(GAME_VENDOR)}', 200, contains=GAME_TITLE)
         # Both vendor forms report an unknown vendor as a 404.
         run.check(client, 'GET', '/games/vendor/No%20Such%20Vendor', 404, contains='Not found')

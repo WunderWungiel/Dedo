@@ -971,6 +971,46 @@ def check_cache():
     return problems
 
 
+def check_api_search_order(client):
+    """The JSON API search keeps its pre-parity insertion order, not newest first."""
+    games = db.get_collection('games')
+    older = {'_id': ObjectId(), 'id': OTHER_ID + 540,
+             'title': 'API Order Older', 'vendor': OTHER_VENDOR,
+             'downloads': 1, 'date': datetime(2020, 1, 1),
+             'banner': False, 'resolutions': {}}
+    newer = dict(older, _id=ObjectId(), id=OTHER_ID + 541,
+                 title='API Order Newer', date=datetime(2021, 1, 1))
+
+    with ExitStack() as cleanup:
+        cleanup.callback(games.delete_many,
+                         {'_id': {'$in': [older['_id'], newer['_id']]}})
+        games.insert_many([older, newer])
+        response = client.get(
+            f"{config['api_prefix'].rstrip('/')}/search/?q=API%20Order&page=1")
+
+    if response.status_code != 200:
+        return [f'status {response.status_code}, expected 200']
+    titles = [result.get('title')
+              for result in (response.get_json() or {}).get('results', [])]
+    expected = ['API Order Older', 'API Order Newer']
+    if titles != expected:
+        return [f'results are {titles}, expected insertion order {expected}']
+    return []
+
+
+def check_api_downloads(client, game_url):
+    """The JSON API returns the migrated integer downloads, not the raw string."""
+    response = client.get(game_url)
+    if response.status_code != 200:
+        return [f'status {response.status_code}, expected 200']
+    downloads = (response.get_json() or {}).get('downloads')
+    if downloads != 5:
+        return [f'downloads is {downloads!r}, expected 5']
+    if type(downloads) is not int:
+        return [f'downloads is {type(downloads).__name__}, expected int']
+    return []
+
+
 def check_api_sizes(client, game_url):
     response = client.get(game_url)
     if response.status_code != 200:
@@ -1811,11 +1851,14 @@ def run_checks():
                   json_keys=['results', 'total_pages', 'count'], result_title=GAME_TITLE)
         run.check(client, 'GET', api_game_url, 200, api=True,
                   json_keys=['title', 'files'])
+        run.verify('api normalized downloads',
+                   lambda: check_api_downloads(client, api_game_url))
         run.verify('api file sizes', lambda: check_api_sizes(client, api_game_url))
         run.check(client, 'GET', f'{api_prefix}/game/resolutions/?id={GAME_ID}', 200, api=True,
                   json_contains='240x320')
         run.check(client, 'GET', f'{api_prefix}/search/?q=smoke&page=1', 200, api=True,
                   json_keys=['results', 'total_pages', 'count'], result_title=GAME_TITLE)
+        run.verify('api search order', lambda: check_api_search_order(client))
         run.check(client, 'GET', f'{api_prefix}/resolution/?name=240x320&page=1', 200, api=True,
                   json_keys=['results', 'total_pages', 'count'], result_title=GAME_TITLE)
 

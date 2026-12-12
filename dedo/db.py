@@ -227,7 +227,7 @@ def count_top_month(limit: int = 50, days: int = 30) -> int:
     return len(top_month(limit, days))
 
 
-def search(query, page=None, return_total=False):
+def search(query, page=None, return_total=False, sort=None):
 
     regex = _title_regex(query)
     if regex is None:
@@ -237,8 +237,15 @@ def search(query, page=None, return_total=False):
     conditions = {'title': regex}
     projection = {'resolutions': 0, '_id': 0}
 
-    cursor = games_collection.find(conditions, projection).sort(
-        [('date', -1), ('id', -1)])
+    cursor = games_collection.find(conditions, projection)
+
+    if sort is not None:
+        if sort not in SORT_FIELDS:
+            raise ValueError(f"Unsupported sort: {sort}")
+        sort_keys = [(SORT_FIELDS[sort], -1)]
+        if sort != 'id':
+            sort_keys.append(('id', -1))
+        cursor = cursor.sort(sort_keys)
 
     if page is not None:
         skip = (page - 1) * config['per_page']

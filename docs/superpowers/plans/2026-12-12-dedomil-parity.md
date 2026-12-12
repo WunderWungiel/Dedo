@@ -35,7 +35,7 @@ Scrape size: 7,885 category listing pages (10 games each), 151 vendor pages, plu
 ## Global Constraints
 
 - Python 3.14; no new runtime dependencies in `requirements.txt`. The scraper uses the standard library plus `bson` from pymongo.
-- The JSON API under `api_prefix` keeps its current responses byte-for-byte.
+- The JSON API under `api_prefix` keeps its endpoints and existing fields. Catalogue values normalize with the mandated migrations (`downloads` becomes an integer; file and game category fields are additive), and search results keep their pre-parity insertion order while the HTML results are newest-first.
 - Existing Dedo URLs keep working with the same status codes; dedomil-style URLs are added beside them, as 301 redirects when they name the same page.
 - Markup stays XHTML-compatible and in the existing style classes (`GMENU`, `NHRY`, `OPIS`, `MODELS`, `LOAD`, `info_NHIER`, `DATE`).
 - Download counts are printed with a space as thousands separator and a trailing `x`: `1 519 378x`.
@@ -127,7 +127,7 @@ Give each file entry an integer `id` taken from its dedomil `link`, and store `d
 
 **Interfaces:**
 - Consumes: `spaced_int` from Task 3; integer `downloads` from Task 1.
-- Produces: `db.get_vendor_totals() -> list[dict]` (`{'vendor': str, 'downloads': int}`, sorted downloads desc then vendor asc, empty vendors dropped, `@ttl_cache(300)`). `db.get_vendors()` keeps its alphabetical contract for the sitemap and API. `db.get_games(..., sort='date')` sorts `date` desc, `id` desc (add `'date'` to `SORT_FIELDS`, and make the tie-break on `id` apply to every sort). `db.search` sorts the same way.
+- Produces: `db.get_vendor_totals() -> list[dict]` (`{'vendor': str, 'downloads': int}`, sorted downloads desc then vendor asc, empty vendors dropped, `@ttl_cache(300)`). `db.get_vendors()` keeps its alphabetical contract for the sitemap and API. `db.get_games(..., sort='date')` sorts `date` desc, `id` desc (add `'date'` to `SORT_FIELDS`, and make the tie-break on `id` apply to every sort). `db.search(query, page=None, return_total=False, sort=None)` leaves results in their insertion order unless `sort` is given (`'date'` sorts date desc, id desc); the JSON API calls it without `sort`, and the HTML search results pass `sort='date'`.
 
 - [ ] **Step 1: Write failing tests** `check_vendor_ranking(client)` (vendors page lists the fixture vendor with the larger download sum first and shows its total with `x`), `check_newest_first(client)` (a vendor page and a search result page list the 2021 fixture before the 2020 one), and extend the home-page check to require a link to `/games/latest` with text `Latest 15 Games`.
 - [ ] **Step 2: Run** — expect FAIL.

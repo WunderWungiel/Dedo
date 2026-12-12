@@ -265,7 +265,7 @@ def _search_results(query, page, endpoint, url_args):
         return redirect(url_for('store.search', text="No matches found!"))
 
     results, pages, redirect_response = helpers.paginate(
-        page, total, lambda number: db.search(query, page=number),
+        page, total, lambda number: db.search(query, page=number, sort='date'),
         endpoint, config['per_page'], url_args)
     if redirect_response:
         return redirect_response

@@ -492,25 +492,41 @@ def check_migrate_catalogue():
             {'type': 'jar', 'filename': 'smoke.jar'},
         ]}},
     }
+    infinite = {
+        '_id': ObjectId(), 'id': OTHER_ID + 402, 'title': 'Infinite Downloads Game',
+        'downloads': float('inf'),
+        'resolutions': {'240x320': {'Nokia': [
+            {'type': 'jar', 'filename': 'smoke.jar'},
+        ]}},
+    }
+    nan = {
+        '_id': ObjectId(), 'id': OTHER_ID + 403, 'title': 'NaN Downloads Game',
+        'downloads': float('nan'),
+        'resolutions': {'240x320': {'Nokia': [
+            {'type': 'jar', 'filename': 'smoke.jar'},
+        ]}},
+    }
+    fixtures = [first, second, infinite, nan]
 
     problems = []
     with ExitStack() as cleanup:
         cleanup.callback(games.delete_many,
-                         {'_id': {'$in': [first['_id'], second['_id']]}})
-        games.insert_many([first, second])
+                         {'_id': {'$in': [game['_id'] for game in fixtures]}})
+        games.insert_many(fixtures)
 
         counts = migrations.migrate_catalogue(games)
         stored = {game['id']: game for game in games.find(
-            {'id': {'$in': [first['id'], second['id']]}})}
+            {'id': {'$in': [game['id'] for game in fixtures]}})}
 
         if counts['files_with_id'] != 2:
             problems.append(f"first run assigned {counts['files_with_id']} file ids, expected 2")
-        if counts['games'] < 2:
-            problems.append(f"first run changed {counts['games']} games, expected at least 2")
-        if counts['downloads_converted'] < 2:
+        if counts['games'] < 4:
+            problems.append(f"first run changed {counts['games']} games, expected at least 4")
+        if counts['downloads_converted'] < 4:
             problems.append(f"first run converted {counts['downloads_converted']} downloads, "
-                            f"expected at least 2")
-        for game_id, expected in ((first['id'], 63867), (second['id'], 0)):
+                            f"expected at least 4")
+        for game_id, expected in ((first['id'], 63867), (second['id'], 0),
+                                  (infinite['id'], 0), (nan['id'], 0)):
             downloads = stored[game_id].get('downloads')
             if downloads != expected:
                 problems.append(f'game {game_id} downloads {downloads!r}, expected {expected!r}')

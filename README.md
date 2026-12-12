@@ -70,12 +70,20 @@ Run commands from the repo root. For production, use `gunicorn dedo.app:app`, wh
 
 All URLs given to crawlers use `canonical_url`. The disallowed paths carry its path prefix. Crawlers only read `/robots.txt` at the root of the host, so a deployment under a prefix such as `/dedo` must have the proxy serve it there.
 
-## Smoke test
+## Tests
 
-There is no test suite, but there is a script that requests every page and API endpoint and checks the responses:
+`tests/smoke_test.py` requests every page and API endpoint and checks the responses:
 
 ```sh
 MONGO_DB=dedo_test python -m tests.smoke_test
 ```
 
 Run it against an empty, throwaway database. It refuses to start if the `games` collection already holds documents. It seeds its own games and files, and removes them when it finishes. It needs a running MongoDB and a `config.yaml`.
+
+`tests/scraper_test.py` checks the dedomil scraper's parsers against saved pages:
+
+```sh
+python -m tests.scraper_test
+```
+
+It needs neither a database nor a config file.

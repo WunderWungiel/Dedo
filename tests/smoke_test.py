@@ -279,7 +279,18 @@ def check_indexes():
             ('vendor_ids', {'_id_', 'vendor_id_unique', 'vendor_name'})):
         found = {index['name'] for index in db.get_collection(name).list_indexes()}
         missing += [f'{name}.{index}' for index in sorted(wanted - found)]
-    return [f"missing indexes: {', '.join(missing)}"] if missing else []
+    problems = [f"missing indexes: {', '.join(missing)}"] if missing else []
+
+    for collection, name, seconds in (
+            ('download_events', 'download_events_ttl', 35 * 86400),
+            ('searches', 'search_at_ttl', 7 * 86400)):
+        info = db.get_collection(collection).index_information().get(name)
+        if info is None:
+            problems.append(f'missing index: {collection}.{name}')
+        elif info.get('expireAfterSeconds') != seconds:
+            problems.append(f'{collection}.{name} expires after '
+                            f'{info.get("expireAfterSeconds")!r}s, expected {seconds}s')
+    return problems
 
 
 def check_vendors():
@@ -1033,6 +1044,56 @@ def check_unmigrated_download(client):
     if counted != 1:
         problems.append(f'{counted} download events, expected 1')
     return problems
+
+
+def check_home_category_order(client):
+    """The home menu lists the platform categories in dedomil's order."""
+    categories = db.get_collection('categories')
+    documents = [
+        {'id': 1, 'name': 'Nokia', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 2, 'name': 'SonyEricsson', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 3, 'name': 'Motorola', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 4, 'name': 'Samsung', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 6, 'name': 'N-Gage', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': True},
+        {'id': 7, 'name': 'Win Mobile', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': True},
+        {'id': 8, 'name': 'LG', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 9, 'name': 'BlackBerry', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 10, 'name': 'Alcatel', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 11, 'name': 'ZTE', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 12, 'name': 'Amoi', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+        {'id': 13, 'name': 'Panasonic', 'note': None,
+         'resolutions': ['240x320'], 'lists_games': False},
+    ]
+    expected = ['Nokia', 'SonyEricsson', 'LG', 'Motorola', 'Samsung',
+                'BlackBerry', 'Alcatel', 'Amoi', 'ZTE', 'Panasonic',
+                'N-Gage', 'Win Mobile']
+
+    with ExitStack() as cleanup:
+        cleanup.callback(categories.delete_many, {})
+        cleanup.callback(cache.clear)
+        categories.insert_many(copy.deepcopy(documents))
+        cache.clear()
+        response = client.get('/games')
+
+    if response.status_code != 200:
+        return [f'home page returned {response.status_code}, expected 200']
+    page = ET.fromstring(response.data)
+    found = [(link.text or '').removesuffix(' Games')
+             for link in page.iter() if link.tag.endswith('}a')
+             and (link.get('href') or '').startswith('/games/category/')]
+    return [] if found == expected else [
+        f'home category links are {found}, expected {expected}']
 
 
 def check_api_search_order(client):
@@ -1836,6 +1897,7 @@ def run_checks():
         run.check(client, 'GET', '/games/latest', 200,
                   contains=[OTHER_TITLE, '03.02.2021'], lacks='2021-02-03 00:00:00')
         run.verify('category pages', lambda: check_category_pages(client))
+        run.verify('home category order', lambda: check_home_category_order(client))
         run.verify('dedomil numeric URLs', lambda: check_dedomil_urls(client))
 
         run.check(client, 'GET', '/games/vendors', 200)
